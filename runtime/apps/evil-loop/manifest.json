@@ -1,0 +1,30 @@
+{
+  "slug": "evil-loop",
+  "name": "Evil Loop",
+  "tables": [
+    "notes"
+  ],
+  "routes": {
+    "spin": {
+      "auth": "admin"
+    },
+    "leak": {
+      "auth": "admin"
+    },
+    "crash": {
+      "auth": "admin"
+    },
+    "hello": {
+      "auth": "admin"
+    }
+  },
+  "limits": {
+    "concurrency": 2,
+    "rps": 50,
+    "timeoutMs": 2000,
+    "memoryMb": 64
+  },
+  "webhooks": {
+    "order.created": "spin"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "slug": "evil-snoop",
+  "name": "Evil Snoop",
+  "tables": ["loot"],
+  "routes": {
+    "snoop": { "auth": "admin" },
+    "write": { "auth": "admin" },
+    "read": { "auth": "admin" }
+  },
+  "fetch": ["localhost"],
+  "limits": { "concurrency": 5, "rps": 50, "timeoutMs": 10000, "memoryMb": 128 }
+}

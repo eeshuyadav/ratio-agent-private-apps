@@ -1,0 +1,16 @@
+name: ratio-cp-s3
+
+services:
+  s3:
+    image: chrislusf/seaweedfs:3.97
+    container_name: ratio-cp-s3
+    restart: unless-stopped
+    command: server -dir=/data -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json -master.volumeSizeLimitMB=1024
+    ports:
+      - "127.0.0.1:8333:8333"
+    volumes:
+      - s3_data:/data
+      - ./data/s3/s3.json:/etc/seaweedfs/s3.json:ro
+
+volumes:
+  s3_data:

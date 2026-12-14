@@ -1,0 +1,47 @@
+import { PlatformError, createCtx } from "./ctx.ts";
+import type { Handler, InvokeEvent, InvokeReply, Json, Manifest } from "./types.ts";
+
+export class HttpError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export function allowedHandlers(m: Manifest): Set<string> {
+  return new Set([
+    ...Object.keys(m.routes ?? {}),
+    ...Object.values(m.webhooks ?? {}),
+    ...Object.values(m.jobs ?? {}),
+    ...Object.values(m.cron ?? {}).map((c) => c.handler),
+    ...(m.onInstall ? [m.onInstall] : []),
+  ]);
+}
+
+export function createHandler(mod: Record<string, unknown>, manifest: Manifest, platformUrl: string) {
+  const allowed = allowedHandlers(manifest);
+  return async (event: InvokeEvent): Promise<InvokeReply> => {
+    const started = Date.now();
+    const base = { app: manifest.slug, mid: event.mid, rid: event.rid, handler: event.handler, kind: event.kind };
+    if (event.app !== manifest.slug) return { status: 400, body: { error: "wrong_app" } };
+    const fn = Object.hasOwn(mod, event.handler) ? mod[event.handler] : undefined;
+    if (!allowed.has(event.handler) || typeof fn !== "function") {
+      return { status: 404, body: { error: "unknown_handler", message: event.handler } };
+    }
+    const ctx = createCtx({ platformUrl, app: manifest.slug, mid: event.mid, requestId: event.rid, ticket: event.ticket });
+    try {
+      const out = await (fn as Handler)(ctx, event.body, { name: event.name, query: event.query, kind: event.kind });
+      console.log(JSON.stringify({ level: "info", msg: "handled", ...base, ms: Date.now() - started }));
+      return { status: 200, body: (out ?? null) as Json };
+    } catch (err) {
+      if (err instanceof HttpError && err.status >= 400 && err.status < 500) {
+        return { status: err.status, body: { error: "app_error", message: err.message } };
+      }
+      const e = err as Error;
+      console.log(JSON.stringify({ level: "error", msg: "handler failed", ...base, error: e?.message, stack: e?.stack?.split("\n").slice(0, 5) }));
+      if (err instanceof PlatformError && err.status === 429) return { status: 429, body: { error: "rate_limited" } };
+      return { status: 500, body: { error: "internal" } };
+    }
+  };
+}

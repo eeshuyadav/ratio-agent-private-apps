@@ -1,0 +1,45 @@
+{
+  "slug": "promobar",
+  "name": "Promo Bar",
+  "tables": [
+    "promo_settings",
+    "promo_stats"
+  ],
+  "routes": {
+    "saveSettings": {
+      "auth": "admin"
+    },
+    "getSettings": {
+      "auth": "admin"
+    },
+    "stats": {
+      "auth": "admin"
+    },
+    "config": {
+      "auth": "public"
+    },
+    "requestReport": {
+      "auth": "admin"
+    }
+  },
+  "webhooks": {
+    "order.created": "onOrderCreated"
+  },
+  "jobs": {
+    "report": "onReport"
+  },
+  "cron": {
+    "daily": {
+      "schedule": "cron(0 3 * * ? *)",
+      "handler": "onDaily"
+    }
+  },
+  "onInstall": "onInstall",
+  "fetch": [],
+  "limits": {
+    "concurrency": 10,
+    "rps": 20,
+    "timeoutMs": 10000,
+    "memoryMb": 256
+  }
+}
