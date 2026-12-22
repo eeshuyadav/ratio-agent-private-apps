@@ -10,9 +10,11 @@ import type { MemoryStorage } from '../../builder-memory/src/storage.ts';
 import { TurnFailure } from './errors.ts';
 import { freezeWorkspace, frozenDir, hashTree } from './freeze.ts';
 import { buildUserMessage, type Kit, SYSTEM_APPEND } from './kit.ts';
+import { installKit } from './kitInstall.ts';
+import { LiveRunner } from './liveRunner.ts';
 import type { BuilderRepository, FrozenBuild, Spend } from './repo.ts';
-import { type FakeScript, type Frame, MCP_TOOLS, type RunResult, RUNNER_PROTOCOL, type TurnSpec, type Usage } from './runner/protocol.ts';
-import { type BuilderSandbox, SandboxGone, type SandboxProvider } from './sandbox.ts';
+import { type FakeScript, type Frame, MCP_TOOLS, type RunResult, RUNNER_PROTOCOL, type SpecFile, type TurnSpec, type Usage } from './runner/protocol.ts';
+import { type BuilderSandbox, type RunnerProcess, SandboxGone, type SandboxProvider } from './sandbox.ts';
 import { TraceRecorder, type TurnTrace } from './trace.ts';
 import type { TurnTokens } from './tokens.ts';
 import { acceptMessage, type CheckResult, type LiveTurn, mergeUpdates, type ProvisioningRequest, type TurnRegistry } from './turnRegistry.ts';
@@ -27,6 +29,7 @@ export interface ModelConfig {
   readonly small: string;
   readonly large: string;
   readonly byPhase: Readonly<Record<string, string>>;
+  readonly smallPhases?: readonly string[];
 }
 
 export interface RunCaps {
@@ -85,13 +88,13 @@ export function publishEmissions(o: PublishOutcome, frozen: FrozenBuild, publish
   return [{ message: { kind: 'install_ready', version: o.version, ...(o.installUrl ? { installUrl: o.installUrl } : {}) }, meta }, done];
 }
 
-export const DEFAULT_MODELS: ModelConfig = { small: 'claude-sonnet-5-5', large: 'claude-opus-5-5', byPhase: {} };
-const SMALL_PHASES = new Set(['intake', 'discovery']);
+export const SMALL_PHASES: readonly string[] = ['intake', 'discovery', 'plan_pending'];
+export const DEFAULT_MODELS: ModelConfig = { small: 'claude-sonnet-5-5', large: 'claude-opus-5-5', byPhase: {}, smallPhases: SMALL_PHASES };
 
 export function modelFor(m: ModelConfig, phase: string, event: TurnEvent): string {
   const pinned = m.byPhase[phase];
   if (pinned) return pinned;
-  return SMALL_PHASES.has(phase) && event.kind !== 'approval' ? m.small : m.large;
+  return (m.smallPhases ?? SMALL_PHASES).includes(phase) && event.kind !== 'approval' ? m.small : m.large;
 }
 
 export interface FakeTurnContext {
@@ -124,6 +127,9 @@ export interface SdkBackendOptions {
   readonly busy?: Partial<BusyRetry>;
   readonly watchdog?: Partial<WatchdogConfig>;
   readonly idlePauseMs?: number;
+  readonly sandboxTimeoutMs?: number;
+  readonly liveRunner?: boolean;
+  readonly log?: (event: string, detail: Readonly<Record<string, unknown>>) => void;
   readonly verifyChecksOnPublish?: boolean;
   readonly publisher?: Publisher;
   readonly fakeScript?: (c: FakeTurnContext) => FakeScript;
@@ -224,6 +230,8 @@ export class SdkBuilderBackend implements BuilderBackend {
   readonly publisher: Publisher;
   private readonly idleTimers = new Map<string, NodeJS.Timeout>();
   private readonly active = new Map<string, () => Promise<void>>();
+  private readonly warm = new Map<string, BuilderSandbox>();
+  private readonly runners = new Map<string, LiveRunner>();
 
   constructor(o: SdkBackendOptions) {
     this.o = o;
@@ -287,6 +295,19 @@ export class SdkBuilderBackend implements BuilderBackend {
     for (const t of this.idleTimers.values()) clearTimeout(t);
     this.idleTimers.clear();
     await Promise.all([...this.active.values()].map((k) => k().catch(() => undefined)));
+    await Promise.all([...this.runners.values()].map((r) => r.kill().catch(() => undefined)));
+    this.runners.clear();
+    this.warm.clear();
+  }
+
+  private async cool(appId: string, sandboxId?: string): Promise<void> {
+    const w = this.warm.get(appId);
+    this.warm.delete(appId);
+    const id = sandboxId ?? w?.id;
+    if (!id) return;
+    const r = this.runners.get(id);
+    this.runners.delete(id);
+    await r?.kill().catch(() => undefined);
   }
 
   private async ensureApp(ctx: BuilderContext): Promise<void> {
@@ -306,6 +327,7 @@ export class SdkBuilderBackend implements BuilderBackend {
   private async cancel(ctx: BuilderContext): Promise<void> {
     await this.active.get(ctx.taskId)?.().catch(() => undefined);
     const rec = await this.o.repo.getSandbox(ctx.appId);
+    await this.cool(ctx.appId, rec?.sandboxId);
     if (rec && rec.state !== 'killed') {
       await this.o.sandboxes.kill(rec.sandboxId).catch(() => undefined);
       await this.o.repo.putSandbox({ ...rec, state: 'killed', lastUsedAt: this.now() });
@@ -316,6 +338,7 @@ export class SdkBuilderBackend implements BuilderBackend {
   async pauseApp(appId: string): Promise<void> {
     this.clearIdle(appId);
     const rec = await this.o.repo.getSandbox(appId);
+    await this.cool(appId, rec?.sandboxId);
     if (rec?.state === 'running') {
       await this.o.sandboxes.pause(rec.sandboxId);
       await this.o.repo.putSandbox({ ...rec, state: 'paused', lastUsedAt: this.now() });
@@ -337,6 +360,7 @@ export class SdkBuilderBackend implements BuilderBackend {
       void this.o.repo
         .getSandbox(appId)
         .then(async (rec) => {
+          await this.cool(appId, rec?.sandboxId);
           if (rec?.state !== 'running') return;
           await this.o.sandboxes.pause(rec.sandboxId);
           await this.o.repo.putSandbox({ ...rec, state: 'paused', lastUsedAt: this.now() });
@@ -402,31 +426,40 @@ export class SdkBuilderBackend implements BuilderBackend {
     }
   }
 
-  private async ensureSandbox(appId: string): Promise<BuilderSandbox> {
+  private async ensureSandbox(appId: string): Promise<{ sbx: BuilderSandbox; how: 'warm' | 'resumed' | 'created'; kit: string }> {
     const rec = await this.o.repo.getSandbox(appId);
+    const cached = this.warm.get(appId);
     let sbx: BuilderSandbox | null = null;
-    if (rec && rec.state !== 'killed') {
+    let how: 'warm' | 'resumed' | 'created' = 'warm';
+    if (cached && rec?.state === 'running' && rec.sandboxId === cached.id) sbx = cached;
+    else if (cached) await this.cool(appId, cached.id);
+    if (!sbx && rec && rec.state !== 'killed') {
       try {
         sbx = await this.o.sandboxes.connect(rec.sandboxId);
+        how = 'resumed';
       } catch (e) {
         if (!(e instanceof SandboxGone)) throw e;
       }
     }
-    sbx ??= await this.o.sandboxes.create(appId);
-    await this.o.repo.putSandbox({ appId, sandboxId: sbx.id, state: 'running', lastUsedAt: this.now() });
-    return sbx;
+    if (!sbx) {
+      sbx = await this.o.sandboxes.create(appId);
+      how = 'created';
+    }
+    if (how === 'warm' && sbx.keepAlive) void sbx.keepAlive(this.o.sandboxTimeoutMs ?? 60 * 60_000).catch(() => undefined);
+    let kitVersion = rec?.sandboxId === sbx.id ? (rec.kitVersion ?? null) : null;
+    let kit = 'cached';
+    if (kitVersion !== this.o.kit.id) {
+      kit = (await installKit(sbx, this.o.kit)).how;
+      kitVersion = this.o.kit.id;
+    }
+    this.warm.set(appId, sbx);
+    await this.o.repo.putSandbox({ appId, sandboxId: sbx.id, state: 'running', lastUsedAt: this.now(), kitVersion });
+    return { sbx, how, kit };
   }
 
-  private async prepare(sbx: BuilderSandbox, appId: string, turnJson: string): Promise<void> {
-    const ws = sbx.layout.workspace;
-    for (const f of this.o.kit.files) await sbx.writeFile(f.target.startsWith('.kit/') ? `${sbx.layout.kitRoot}/${f.target.slice(5)}` : `${ws}/${f.target}`, f.data);
-    for (const f of DOC_FILES) {
-      const obj = await this.o.storage.get(memoryKey(appId, f));
-      await sbx.writeFile(`${ws}/${MEMORY_DIR}/${MEMORY_FILES[f]}`, obj?.body ?? '');
-    }
-    await sbx.writeFile(`${ws}/${MEMORY_DIR}/turn.json`, turnJson);
-    await sbx.writeFile(`${ws}/${MEMORY_DIR}/message.json`, '');
-    await sbx.writeFile(`${ws}/${MEMORY_DIR}/updates.json`, '');
+  private async memoryFiles(appId: string, turnJson: string): Promise<SpecFile[]> {
+    const docs = await Promise.all(DOC_FILES.map(async (f) => ({ path: `${MEMORY_DIR}/${MEMORY_FILES[f]}`, data: (await this.o.storage.get(memoryKey(appId, f)))?.body ?? '' })));
+    return [...docs, { path: `${MEMORY_DIR}/turn.json`, data: turnJson }, { path: `${MEMORY_DIR}/message.json`, data: '' }, { path: `${MEMORY_DIR}/updates.json`, data: '' }];
   }
 
   private async runChecks(sbx: BuilderSandbox, mode: 'now' | 'target', dir = sbx.layout.workspace): Promise<CheckResult> {
@@ -521,11 +554,17 @@ export class SdkBuilderBackend implements BuilderBackend {
       trace = new TraceRecorder({ appId, taskId, turnId, attempt, event: event.kind, phase }, this.now);
       const turnInput = toTurnInput(event, { ...ctx, turnId });
       let sbx: BuilderSandbox;
+      let files: SpecFile[];
       try {
-        sbx = await this.ensureSandbox(appId);
-        await this.prepare(sbx, appId, `${JSON.stringify(turnInput, null, 2)}\n`);
+        const [ready, mf] = await Promise.all([this.ensureSandbox(appId), this.memoryFiles(appId, `${JSON.stringify(turnInput, null, 2)}\n`)]);
+        sbx = ready.sbx;
+        files = mf;
+        const readyMs = this.now() - turnStart;
+        trace.mark('sandbox_ready', `${readyMs}ms ${ready.how} kit:${ready.kit}`);
+        this.o.log?.('sandbox_ready', { appId, turnId, attempt, sandboxId: sbx.id, ms: readyMs, how: ready.how, kit: ready.kit });
       } catch (e) {
         if (e instanceof TurnFailure) throw e;
+        await this.cool(appId);
         throw new TurnFailure('sandbox_unavailable', e instanceof Error ? e.message : String(e));
       }
       trace.mark('sandbox', sbx.id);
@@ -600,11 +639,13 @@ export class SdkBuilderBackend implements BuilderBackend {
         fence: {
           workspace: L.workspace,
           readRoots: [L.kitRoot, ...L.extraReadRoots],
-          protectedWrites: [...['CLAUDE.md', '.claude', MEMORY_DIR].map((p) => `${L.workspace}/${p}`), L.kitRoot],
+          protectedWrites: [...['CLAUDE.md', '.claude', MEMORY_DIR].map((p) => `${L.workspace}/${p}`), L.kitRoot, ...L.kitStores],
           writableBuilderFiles: ['updates.json', 'message.json'].map((p) => `${L.workspace}/${MEMORY_DIR}/${p}`),
           secretPaths: [L.specDir, L.configRoot, L.frozenRoot, '/proc', '/sys', '/etc/shadow', '/home/user/.ssh', '/home/user/.aws', `${homedir()}/.ssh`, `${homedir()}/.aws`],
         },
-        ...(fake ? { fake: { scriptPath: fakePath } } : {}),
+        ...(fake ? { fake: { scriptPath: fakePath, script: fake } } : {}),
+        kit: { root: L.kitRoot, version: this.o.kit.id },
+        files,
       };
       const live: LiveTurn = {
         appId,
@@ -626,8 +667,6 @@ export class SdkBuilderBackend implements BuilderBackend {
       unregister = this.o.registry.register(live);
       let outcome: RunOutcome;
       try {
-        if (fake) await sbx.writeFile(fakePath, JSON.stringify(fake));
-        await sbx.writeFile(specPath, JSON.stringify(spec));
         outcome = await this.execute(sbx, spec, trace, ctx, deadlineAt + this.wd.graceMs, () => {
           started = true;
         });
@@ -709,6 +748,7 @@ export class SdkBuilderBackend implements BuilderBackend {
         await repo.putTrace(t);
         this.o.onTrace?.(t);
       }
+      if (!started && (f.kind === 'runner_start_failed' || f.kind === 'sandbox_unavailable')) await this.cool(appId);
       if (f.kind !== 'canceled') this.armIdle(appId);
       throw f;
     } finally {
@@ -772,8 +812,7 @@ export class SdkBuilderBackend implements BuilderBackend {
         ctx.signal.removeEventListener('abort', onAbort);
         this.active.delete(ctx.taskId);
       };
-      sbx
-        .startRunner(spec.specPath, { env: { PATH: '/usr/local/bin:/usr/bin:/bin', HOME: spec.cwd, LANG: 'C.UTF-8', ...(spec.fake ? { BUILDER_FAKE_SCRIPT: spec.fake.scriptPath, BUILDER_FAKE_PROJECT_KEY: spec.session.projectKey } : {}) }, onLine })
+      this.launch(sbx, spec, { PATH: '/usr/local/bin:/usr/bin:/bin', HOME: spec.cwd, LANG: 'C.UTF-8', ...(spec.fake ? { BUILDER_FAKE_SCRIPT: spec.fake.scriptPath, BUILDER_FAKE_PROJECT_KEY: spec.session.projectKey } : {}) }, onLine, trace)
         .then(
           (proc) => {
             onStart();
@@ -792,6 +831,33 @@ export class SdkBuilderBackend implements BuilderBackend {
           },
         );
     });
+  }
+
+  private async launch(sbx: BuilderSandbox, spec: TurnSpec, env: Record<string, string>, onLine: (line: string) => void, trace: TraceRecorder): Promise<RunnerProcess> {
+    if (this.o.liveRunner !== false) {
+      let lr = this.runners.get(sbx.id);
+      let how = 'reused';
+      try {
+        if (lr && !lr.idle) {
+          this.runners.delete(sbx.id);
+          await lr.kill();
+          lr = undefined;
+        }
+        if (!lr) {
+          how = 'started';
+          lr = await LiveRunner.start(sbx, { ...env, BUILDER_RUNNER_IDLE_MS: String(this.o.idlePauseMs ?? DEFAULTS.idlePauseMs) });
+          this.runners.set(sbx.id, lr);
+        }
+        const proc = await lr.submit(spec, onLine);
+        trace.mark('runner_live', `${how} ${lr.id} turn ${lr.turns + 1}`);
+        return proc;
+      } catch (e) {
+        if (lr) this.runners.delete(sbx.id);
+        trace.mark('runner_live_unavailable', e instanceof Error ? e.message : String(e));
+      }
+    }
+    await sbx.writeFile(spec.specPath, JSON.stringify(spec));
+    return sbx.startRunner(spec.specPath, { env, onLine });
   }
 
   private derivedPatch(m: BuilderOutput, event: TurnEvent, prior: AppState, ctx: BuilderContext): StatePatch {

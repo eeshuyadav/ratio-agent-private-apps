@@ -34,7 +34,19 @@ export interface TurnSpec {
   readonly session: { readonly url: string; readonly token: string; readonly sessionId: string; readonly resume: boolean; readonly projectKey: string };
   readonly mcp: { readonly url: string; readonly token: string };
   readonly fence: FenceScope;
-  readonly fake?: { readonly scriptPath: string };
+  readonly fake?: { readonly scriptPath: string; readonly script?: FakeScript };
+  readonly kit?: KitRef;
+  readonly files?: readonly SpecFile[];
+}
+
+export interface KitRef {
+  readonly root: string;
+  readonly version: string;
+}
+
+export interface SpecFile {
+  readonly path: string;
+  readonly data: string;
 }
 
 export interface FenceScope {
@@ -64,6 +76,7 @@ export type Frame =
   | { readonly t: 'step'; readonly at: number; readonly kind: StepKind; readonly label: string }
   | { readonly t: 'session'; readonly at: number; readonly phase: string; readonly detail?: string }
   | { readonly t: 'keepalive'; readonly at: number }
+  | { readonly t: 'ready'; readonly at: number; readonly runnerId: string; readonly turns: number }
   | { readonly t: 'result'; readonly at: number; readonly result: RunResult }
   | { readonly t: 'error'; readonly at: number; readonly code: RunnerErrorCode; readonly message: string; readonly usage?: Usage };
 
@@ -86,7 +99,7 @@ export interface RunResult {
 
 export type RunnerErrorCode = 'spec_invalid' | 'aborted' | 'timeout' | 'max_turns' | 'budget' | 'tool_cap' | 'model_busy' | 'no_message' | 'sdk_error' | 'session_load' | 'internal';
 
-export const NUDGE_PROMPT = 'You ended the turn without calling mcp__builder__emit_message. Call mcp__builder__record_memory if you have updates, then call mcp__builder__emit_message with exactly one message now, and stop.';
+export const NUDGE_PROMPT = 'You ended the turn without calling mcp__builder__emit_message. Call mcp__builder__emit_message now with exactly one message, and your memory updates in its memory field if you have any, then stop.';
 export const UNCAPPED_TOOLS: readonly string[] = [mcpToolId('emit_message'), mcpToolId('record_memory')];
 
 export const ZERO_USAGE: Usage = { costUsd: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };

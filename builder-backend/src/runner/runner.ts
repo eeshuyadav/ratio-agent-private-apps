@@ -7,6 +7,7 @@ import { HttpSessionStore } from './httpSessionStore.ts';
 import { tmpDirFor } from './childEnv.ts';
 import { buildOptions } from './options.ts';
 import { stepForTool, THINKING } from './steps.ts';
+import { prepareWorkspace } from './workspace.ts';
 import { type Frame, mcpToolId, NUDGE_PROMPT, RUNNER_PROTOCOL, UNCAPPED_TOOLS, type RunnerErrorCode, type RunResult, type TurnSpec, type Usage, ZERO_USAGE } from './protocol.ts';
 
 export type QueryFn = (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => AsyncIterable<SDKMessage>;
@@ -46,6 +47,8 @@ export function validateSpec(raw: unknown): TurnSpec {
   if (!isRec(mcp) || !str(mcp.url) || !str(mcp.token)) throw new Error('mcp');
   if (!isRec(fence) || !str(fence.workspace) || !strs(fence.readRoots) || !strs(fence.protectedWrites) || !strs(fence.writableBuilderFiles) || !strs(fence.secretPaths)) throw new Error('fence');
   if (raw.fake !== undefined && (!isRec(raw.fake) || !str(raw.fake.scriptPath))) throw new Error('fake');
+  if (raw.kit !== undefined && (!isRec(raw.kit) || !str(raw.kit.root) || !str(raw.kit.version))) throw new Error('kit');
+  if (raw.files !== undefined && (!Array.isArray(raw.files) || !raw.files.every((f) => isRec(f) && str(f.path) && typeof f.data === 'string'))) throw new Error('files');
   return raw as unknown as TurnSpec;
 }
 
@@ -137,9 +140,7 @@ export async function runTurn(spec: TurnSpec, deps: RunDeps = {}): Promise<RunOu
       parentEnv: env,
       onDeny: (tool, cls) => emit({ t: 'fence', at: Date.now(), tool, cls }),
     });
-  const queryFn: QueryFn = fake
-    ? (p) => fakeQuery({ ...p, ...(spec.fake ? { scriptPath: spec.fake.scriptPath } : {}) })
-    : (deps.query ?? ((p) => sdkQuery(p)));
+  const queryFn: QueryFn = deps.query ?? (fake ? (p) => fakeQuery({ ...p, ...(spec.fake ? { scriptPath: spec.fake.scriptPath } : {}) }) : (p) => sdkQuery(p));
   const toolCalls: string[] = [];
   let capped = 0;
   let busy = false;
@@ -236,6 +237,7 @@ if (import.meta.main) {
   try {
     if (!file) throw new Error('usage: node runner.ts <specPath>');
     spec = readSpec(file);
+    prepareWorkspace(spec);
   } catch (e) {
     process.stdout.write(`${JSON.stringify({ t: 'error', at: Date.now(), code: 'spec_invalid', message: short(e).slice(0, 120) })}\n`);
     process.exit(2);

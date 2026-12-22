@@ -11,7 +11,8 @@ export interface BackendConfig {
   readonly callbackHost: string;
   readonly publicUrl: string | undefined;
   readonly llmBaseUrl: string | undefined;
-  readonly models: { small: string; large: string; byPhase: Record<string, string> };
+  readonly models: { small: string; large: string; byPhase: Record<string, string>; smallPhases: string[] };
+  readonly liveRunner: boolean;
   readonly sandbox: 'e2b' | 'local';
   readonly localSandboxDir: string;
   readonly e2bApiKey: string | undefined;
@@ -44,7 +45,9 @@ export function loadBackendConfig(env: NodeJS.ProcessEnv = process.env): Backend
       small: env.BUILDER_MODEL_SMALL ?? 'claude-sonnet-5-5',
       large: env.BUILDER_MODEL_LARGE ?? 'claude-opus-5-5',
       byPhase: env.BUILDER_MODEL_BY_PHASE ? (JSON.parse(env.BUILDER_MODEL_BY_PHASE) as Record<string, string>) : {},
+      smallPhases: (env.BUILDER_SMALL_PHASES ?? 'intake,discovery,plan_pending').split(',').map((p) => p.trim()).filter(Boolean),
     },
+    liveRunner: !['0', 'false', 'off'].includes((env.BUILDER_LIVE_RUNNER ?? '').toLowerCase()),
     sandbox: env.BUILDER_SANDBOX === 'local' ? 'local' : 'e2b',
     localSandboxDir: env.BUILDER_LOCAL_SANDBOX_DIR ?? join(tmpdir(), 'ratio-builder-sandboxes'),
     e2bApiKey: env.E2B_API_KEY,

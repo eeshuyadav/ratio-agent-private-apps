@@ -12,6 +12,8 @@ export interface SandboxLayout {
   readonly frozenRoot: string;
   readonly kitRoot: string;
   readonly runnerEntry: string;
+  readonly serveEntry: string;
+  readonly kitStores: readonly string[];
   readonly node: string;
   readonly extraReadRoots: readonly string[];
 }
@@ -31,9 +33,18 @@ export interface BuilderSandbox {
   readonly id: string;
   readonly layout: SandboxLayout;
   writeFile(path: string, data: string | Uint8Array): Promise<void>;
+  writeFiles(entries: readonly { path: string; data: string | Uint8Array }[]): Promise<void>;
   readFile(path: string): Promise<string | null>;
   exec(argv: readonly string[], opts: { timeoutMs: number; cwd?: string; env?: Record<string, string> }): Promise<ExecResult>;
-  startRunner(specPath: string, opts: { env: Record<string, string>; onLine: (line: string) => void; onStderr?: (chunk: string) => void }): Promise<RunnerProcess>;
+  startRunner(specPath: string, opts: RunnerStartOptions): Promise<RunnerProcess>;
+  keepAlive?(timeoutMs: number): Promise<void>;
+}
+
+export interface RunnerStartOptions {
+  readonly env: Record<string, string>;
+  readonly onLine: (line: string) => void;
+  readonly onStderr?: (chunk: string) => void;
+  readonly serve?: boolean;
 }
 
 export interface SandboxProvider {
@@ -62,18 +73,21 @@ export function lineSplitter(onLine: (line: string) => void): (chunk: string) =>
 }
 
 const RUNNER_ENTRY = fileURLToPath(new URL('./runner/runner.ts', import.meta.url));
+const SERVE_ENTRY = fileURLToPath(new URL('./runner/serve.ts', import.meta.url));
 const SHELL_ENV = (): Record<string, string> => ({ PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: process.env.HOME ?? '/tmp', LANG: 'C.UTF-8' });
 
 export class LocalProcessSandboxProvider implements SandboxProvider {
   readonly name = 'local';
   private readonly root: string;
   private readonly templateDir: string | undefined;
+  private readonly bakedKit: string | undefined;
   private readonly states = new Map<string, 'running' | 'paused'>();
   readonly events: string[] = [];
 
-  constructor(root: string, opts: { templateDir?: string } = {}) {
+  constructor(root: string, opts: { templateDir?: string; bakedKit?: string } = {}) {
     this.root = root;
     this.templateDir = opts.templateDir;
+    this.bakedKit = opts.bakedKit;
   }
 
   private layoutFor(id: string): SandboxLayout {
@@ -85,6 +99,8 @@ export class LocalProcessSandboxProvider implements SandboxProvider {
       frozenRoot: join(base, 'frozen'),
       kitRoot: join(base, 'kit'),
       runnerEntry: RUNNER_ENTRY,
+      serveEntry: SERVE_ENTRY,
+      kitStores: [...(this.bakedKit ? [this.bakedKit] : []), join(base, 'kitstore')],
       node: process.execPath,
       extraReadRoots: [],
     };
@@ -138,6 +154,13 @@ export class LocalProcessSandboxProvider implements SandboxProvider {
         await mkdir(dirname(p), { recursive: true });
         await writeFile(p, data);
       },
+      writeFiles: async (entries) => {
+        this.live(id);
+        for (const e of entries) {
+          await mkdir(dirname(e.path), { recursive: true });
+          await writeFile(e.path, e.data);
+        }
+      },
       readFile: async (p) => {
         this.live(id);
         return readFile(p, 'utf8').catch(() => null);
@@ -163,7 +186,8 @@ export class LocalProcessSandboxProvider implements SandboxProvider {
         }),
       startRunner: async (specPath, opts) => {
         this.live(id);
-        const child = spawn(layout.node, [layout.runnerEntry, specPath], { cwd: layout.workspace, env: opts.env, stdio: ['ignore', 'pipe', 'pipe'] });
+        const child = spawn(layout.node, [opts.serve ? layout.serveEntry : layout.runnerEntry, specPath], { cwd: layout.workspace, env: opts.env, stdio: ['ignore', 'pipe', 'pipe'] });
+        this.events.push(`${opts.serve ? 'serve' : 'runner'}:${id}`);
         const split = lineSplitter(opts.onLine);
         child.stdout.on('data', (c: Buffer) => split(c.toString('utf8')));
         child.stderr.on('data', (c: Buffer) => opts.onStderr?.(c.toString('utf8')));
@@ -200,6 +224,8 @@ export const E2B_LAYOUT: SandboxLayout = {
   frozenRoot: '/home/user/.frozen',
   kitRoot: '/home/user/.kit',
   runnerEntry: '/opt/builder-runner/src/runner/runner.ts',
+  serveEntry: '/opt/builder-runner/src/runner/serve.ts',
+  kitStores: ['/opt/builder-kit', '/home/user/.builder-kit'],
   node: 'node',
   extraReadRoots: ['/opt/builder-runner'],
 };
@@ -252,6 +278,13 @@ export class E2BSandboxProvider implements SandboxProvider {
       writeFile: async (p, data) => {
         await sbx.files.write(p, typeof data === 'string' ? data : (Uint8Array.from(data).buffer as ArrayBuffer));
       },
+      writeFiles: async (entries) => {
+        if (entries.length === 0) return;
+        await sbx.files.writeFiles(entries.map((e) => ({ path: e.path, data: typeof e.data === 'string' ? e.data : (Uint8Array.from(e.data).buffer as ArrayBuffer) })));
+      },
+      keepAlive: async (timeoutMs) => {
+        await sbx.setTimeout(timeoutMs);
+      },
       readFile: async (p) => {
         try {
           return await sbx.files.read(p);
@@ -270,7 +303,7 @@ export class E2BSandboxProvider implements SandboxProvider {
       },
       startRunner: async (specPath, opts) => {
         const split = lineSplitter(opts.onLine);
-        const h = await sbx.commands.run(`${layout.node} ${q(layout.runnerEntry)} ${q(specPath)}`, {
+        const h = await sbx.commands.run(`${layout.node} ${q(opts.serve ? layout.serveEntry : layout.runnerEntry)} ${q(specPath)}`, {
           background: true,
           cwd: layout.workspace,
           envs: opts.env,
