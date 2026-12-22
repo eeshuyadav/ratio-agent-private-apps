@@ -36,7 +36,7 @@ description: Asks the merchant clarifying questions one at a time, in shop langu
    - `allowFreeText: true` unless the options are exhaustive;
    - `multiSelect: true` only when several options can hold at once;
    - `why` = one short line on what it changes.
-6. Call the `record_memory` tool with the updates: `state.openQuestion` = the same id, text and
+6. Put the memory updates in the `memory` field of the same `emit_message` call that sends the message: `state.openQuestion` = the same id, text and
    options, `askedAt` now; `phase: "discovery"`.
 
 ## Ends with exactly one message

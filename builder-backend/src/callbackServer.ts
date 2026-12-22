@@ -6,7 +6,7 @@ import { z } from 'zod';
 import type { BuilderRepository, SessionEntry } from './repo.ts';
 import { MCP_SERVER_NAME, type McpToolName } from './runner/protocol.ts';
 import { bearer, TokenError, type TurnClaims, type TurnTokens } from './tokens.ts';
-import { acceptMessage, type LiveTurn, mergeUpdates, type TurnRegistry } from './turnRegistry.ts';
+import { emitWithMemory, type LiveTurn, mergeUpdates, type TurnRegistry } from './turnRegistry.ts';
 
 export const BODY_LIMIT = 10 * 1024 * 1024;
 export const SESSION_PREFIX = '/builder/session';
@@ -187,21 +187,21 @@ export function buildToolServer(turn: LiveTurn, scopes: readonly McpToolName[]):
     server.registerTool(
       'emit_message',
       {
-        description: 'Emit the one message of this turn to the merchant (a builder message from protocol/messages.schema.json). Call it exactly once, last, then stop.',
-        inputSchema: { message: z.record(z.string(), z.unknown()) },
+        description: 'Emit the one message of this turn to the merchant (a builder message from protocol/messages.schema.json), with this turn\'s memory updates in memory (same shape as record_memory updates). The message and the memory are applied together or not at all. Call it exactly once, last, then stop. planHash and versionHash are computed for you.',
+        inputSchema: { message: z.record(z.string(), z.unknown()), memory: z.record(z.string(), z.unknown()).optional() },
       },
       (args) =>
-          guard(turn, 'emit_message', async () => {
-            const m = acceptMessage(turn, args.message);
-            return ok({ accepted: m.kind, ...(m.kind === 'plan_card' ? { planHash: m.planHash, cardId: m.cardId } : {}) });
-          }),
+        guard(turn, 'emit_message', async () => {
+          const m = emitWithMemory(turn, args.message, args.memory);
+          return ok({ accepted: m.kind, ...(args.memory ? { recorded: Object.keys(args.memory) } : {}), ...(m.kind === 'plan_card' ? { planHash: m.planHash, cardId: m.cardId } : {}) });
+        }),
     );
   }
   if (has('record_memory')) {
     server.registerTool(
       'record_memory',
       {
-        description: 'Record memory updates for this turn (TurnUpdates: state patch, decisions, plan, prd, conversationSummary). Calls merge; the backend applies them after the turn.',
+        description: 'Save memory updates in the middle of a turn (TurnUpdates: state patch, decisions, plan, prd, conversationSummary). Calls merge; the backend applies them after the turn. At the end of a turn, pass the updates in emit_message memory instead.',
         inputSchema: { updates: z.record(z.string(), z.unknown()) },
       },
       (args) =>

@@ -76,6 +76,14 @@ export function acceptMessage(turn: LiveTurn, raw: unknown): BuilderOutput {
   return out;
 }
 
+export function emitWithMemory(turn: LiveTurn, message: unknown, memory: unknown): BuilderOutput {
+  if (turn.message) throw new Error('this turn already emitted its one message');
+  const updates = memory === undefined ? turn.updates : mergeUpdates(turn.updates, memory);
+  const out = acceptMessage(turn, message);
+  turn.updates = updates;
+  return out;
+}
+
 export class TurnRegistry {
   private readonly turns = new Map<string, LiveTurn>();
 

@@ -31,16 +31,20 @@ drift from `contract/`. Change `contract/` first, then copy.
 3. **Pick the skill** from `STATE.phase` and the event (routing table).
 4. **Do one step.** One question, one plan, one build slice, one review, one
    test run, one publish. Stop early rather than run out of time.
-5. **Record memory updates** with the `mcp__builder__record_memory` tool as
-   the memory layer's `TurnUpdates` (`state` patch, `decisions`, `plan`,
-   `prd`, `conversationSummary`). Calls merge. Writing the same object to
-   Memory is written only through `record_memory`; `.builder/` is read-only to the agent.
-   Never edit `.builder/STATE.json` in place: the backend applies the patch
-   with `endTurn`, which validates it.
-6. **Emit exactly one message** from `messages.schema.json` with the
-   `mcp__builder__emit_message` tool, then stop. The tool validates it and
-   refuses a second message. `.builder/message.json` is the fallback. A turn
-   that ends without a message is nudged once, then fails.
+5. **End the turn with one call**: `mcp__builder__emit_message` with
+   `message` (exactly one message from `messages.schema.json`) and `memory`
+   (the memory layer's `TurnUpdates`: `state` patch, `decisions`, `plan`,
+   `prd`, `conversationSummary`). The message and the memory are applied
+   together or not at all; the tool validates both and refuses a second
+   message. Then stop. `.builder/message.json` is the fallback. A turn that
+   ends without a message is nudged once, then fails.
+6. **Save mid-turn only when needed** with `mcp__builder__record_memory`
+   (same `TurnUpdates`, calls merge with each other and with the `memory` of
+   `emit_message`): for a long turn you might not finish, or when the updates
+   plus the message would pass about 48 KB. Memory is written only through
+   these two tools; `.builder/` is read-only to the agent. Never edit
+   `.builder/STATE.json` in place: the backend applies the patch with
+   `endTurn`, which validates it.
 
 The kit itself (this folder, the checks and the platform types) sits outside
 the app workspace, at the path given in `<kit_dir>` in the user message, and
