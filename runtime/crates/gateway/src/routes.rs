@@ -299,7 +299,9 @@ async fn webhook(State(state): State<AppState>, Path(app): Path<String>, headers
         Ok(b) => b,
         Err(r) => return r,
     };
-    let topic = header_or_field(&headers, "x-gokwik-event-type", &payload, &["event_type", "eventType", "topic", "event"]).unwrap_or_default();
+    let topic = header_or_field(&headers, "x-webhook-topic", &payload, &[])
+        .or_else(|| header_or_field(&headers, "x-gokwik-event-type", &payload, &["event_type", "eventType", "topic", "event"]))
+        .unwrap_or_default();
     let mid = header_or_field(&headers, "x-merchant-id", &payload, &["merchant_id", "merchantId", "storeId"])
         .or_else(|| payload.get("data").and_then(|d| d.get("merchant_id")).and_then(Value::as_str).map(str::to_owned))
         .unwrap_or_default();
