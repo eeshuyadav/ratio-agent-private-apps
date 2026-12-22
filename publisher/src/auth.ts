@@ -106,6 +106,33 @@ export async function sessionFileAuth(path: string, now: () => number = () => Ma
   };
 }
 
+export const KEYCHAIN_SERVICE = 'ratio-builder-dev-portal';
+
+export type CommandRunner = (cmd: string, args: readonly string[]) => Promise<{ code: number; stdout: string }>;
+
+const runCommand: CommandRunner = async (cmd, args) => {
+  const { execFile } = await import('node:child_process');
+  return new Promise((done) => {
+    execFile(cmd, [...args], { encoding: 'utf8', maxBuffer: 1 << 20 }, (err, stdout) => {
+      done({ code: err ? ((err as NodeJS.ErrnoException & { code?: number }).code as unknown as number) || 1 : 0, stdout: String(stdout ?? '') });
+    });
+  });
+};
+
+export function keychainSecretSource(service = KEYCHAIN_SERVICE, run: CommandRunner = runCommand): SecretSource {
+  return {
+    async getDeveloperLogin() {
+      const meta = await run('security', ['find-generic-password', '-s', service]);
+      const account = /"acct"<blob>="([^"]+)"/.exec(meta.stdout)?.[1];
+      if (meta.code !== 0 || !account) throw new ServiceAccountAuthError('missing_credentials', `no developer login in the macOS Keychain (service ${service}): run npm --prefix publisher run dev-credentials`);
+      const pw = await run('security', ['find-generic-password', '-s', service, '-a', account, '-w']);
+      const password = pw.stdout.replace(/\n$/, '');
+      if (pw.code !== 0 || !password) throw new ServiceAccountAuthError('missing_credentials', 'the Keychain item has no password: run dev-credentials again');
+      return { email: account, password };
+    },
+  };
+}
+
 export interface DeveloperLogin {
   readonly email: string;
   readonly password: string;

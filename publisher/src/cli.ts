@@ -24,11 +24,15 @@ export async function main(argv: readonly string[], out: (s: string) => void = (
       'allow-prod': { type: 'boolean', default: false },
       'service-account': { type: 'boolean', default: false },
       'no-promote': { type: 'boolean', default: false },
+      live: { type: 'boolean', default: false },
+      'category-ids': { type: 'string' },
+      'runtime-secrets': { type: 'string' },
+      'state-dir': { type: 'string' },
     },
     strict: true,
   });
-  if (!values['dry-run']) {
-    out('Only --dry-run is supported from the command line. Live publishes run from the builder backend.');
+  if (!values['dry-run'] && !values.live) {
+    out('Pass --dry-run to print the plan, or --live to publish with the developer login stored by dev-credentials.');
     return 2;
   }
   if (!values.slug || !values.mid) {
@@ -48,6 +52,7 @@ export async function main(argv: readonly string[], out: (s: string) => void = (
     releaseHash: values['release-hash']!,
     allowProd: values['allow-prod'],
     promote: !values['no-promote'],
+    categoryIds: list(values['category-ids']),
   };
   try {
     validateInput(input, values.gateway!);
@@ -58,6 +63,7 @@ export async function main(argv: readonly string[], out: (s: string) => void = (
     }
     throw e;
   }
+  if (values.live) return live(input, values.gateway!, values['runtime-secrets'], values['state-dir'], out);
   out(`DRY RUN: nothing is sent. environment=${env} base=${DEVELOPER_API[env]}`);
   try {
     const problems = checkAdminZip(await readFile(input.adminZipPath));
@@ -70,6 +76,29 @@ export async function main(argv: readonly string[], out: (s: string) => void = (
     if (c.body !== undefined) out(`      body ${JSON.stringify(c.body)}`);
   }
   return 0;
+}
+
+async function live(input: PublishPrivateInput, gateway: string, runtimeSecrets: string | undefined, stateDir: string | undefined, out: (s: string) => void): Promise<number> {
+  const { ServiceAccountAuth, keychainSecretSource } = await import('./auth.ts');
+  const { EcosystemClient } = await import('./client.ts');
+  const { FileStateStore } = await import('./state.ts');
+  const { MemorySecretSink } = await import('./secrets.ts');
+  const { RuntimeSecretSink } = await import('./runtimeSecretSink.ts');
+  const { publishPrivate } = await import('./pipeline.ts');
+  const base = DEVELOPER_API[input.environment];
+  const auth = new ServiceAccountAuth({ baseUrl: base, source: keychainSecretSource(), useSigninAgency: true });
+  const client = new EcosystemClient({ baseUrl: base, auth });
+  const secrets = runtimeSecrets ? new RuntimeSecretSink(runtimeSecrets) : new MemorySecretSink();
+  out(`LIVE publish to ${input.environment} (${base}) as the Keychain developer login; secrets go to ${runtimeSecrets ?? 'memory only'}`);
+  try {
+    const r = await publishPrivate(input, { client, state: new FileStateStore(stateDir ?? 'data/publisher-state'), secrets, gatewayBaseUrl: gateway, developerId: await auth.developerId?.() });
+    out(JSON.stringify(r, null, 2));
+    return 0;
+  } catch (e) {
+    const err = e as Error & { code?: string; step?: string };
+    out(`publish failed${err.code ? ` (${err.code}${err.step ? ` at ${err.step}` : ''})` : ''}: ${err.message}`);
+    return 1;
+  }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
