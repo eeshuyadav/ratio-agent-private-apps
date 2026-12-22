@@ -6,9 +6,11 @@ const ARYA = `${process.env.ARYA_BE_DIR}/src`;
 if (!process.env.ARYA_BE_DIR) throw new Error('set ARYA_BE_DIR to a checkout of arya-be');
 const { A2aClient } = await import(`${ARYA}/a2a/a2a-client.ts`);
 const { signKalpAssertion } = await import(`${ARYA}/kalp/kalp-auth.ts`);
+const { ServiceJwtCallerAuth } = await import(`${ARYA}/kalp/facade/kalp-caller-auth.ts`);
 const H = await import('../helpers.ts');
 
-const STORE = H.STORE as string;
+let STORE = H.STORE as string;
+const MID = 'STORE0001';
 const USER = H.USER as string;
 
 function meta(): Record<string, unknown> {
@@ -17,6 +19,11 @@ function meta(): Record<string, unknown> {
 
 function params(part: Record<string, unknown>, taskId?: string, messageId: string = randomUUID()): Record<string, unknown> {
   return { message: { messageId, role: 'ROLE_USER', parts: [part], ...(taskId ? { taskId } : {}), metadata: meta() }, configuration: { historyLength: 0, returnImmediately: true } };
+}
+
+function perCallAuth(h: any): () => Readonly<Record<string, string>> {
+  const auth = new ServiceJwtCallerAuth(() => ({ ok: true, kid: h.arya.kid, key: h.arya.privateKey }), { issuer: H.ISSUER, audience: H.AUDIENCE, ttlSeconds: 120 }, { now: () => h.clock.now });
+  return () => auth.headersFor(MID);
 }
 
 async function aryaToken(h: any, scopes: string[]): Promise<string> {
@@ -54,17 +61,20 @@ async function settle(client: any, id: string): Promise<any> {
   throw new Error('not settled');
 }
 
-async function drain(gen: AsyncGenerator<any>): Promise<any[]> {
+async function drain(gen: AsyncGenerator<any>, stopAt?: string): Promise<any[]> {
   const out: any[] = [];
-  for await (const ev of gen) out.push(ev);
+  for await (const ev of gen) {
+    out.push(ev);
+    if (stopAt && ev.type === 'status' && ev.state === stopAt) break;
+  }
   return out;
 }
 
-test('Arya A2aClient drives a full builder conversation', async () => {
+test('Arya A2aClient drives a full builder conversation with per-call service JWTs', async () => {
+  STORE = MID;
   const h = await H.start({ claimPrefix: 'kalp' });
   try {
-    const token = await aryaToken(h, ['app.build', 'app.read']);
-    const client = new A2aClient({ baseUrl: h.url, isUrlAllowed: (u: URL) => u.hostname === '127.0.0.1', authHeaders: () => ({ Authorization: `Bearer ${token}` }) });
+    const client = new A2aClient({ baseUrl: h.url, isUrlAllowed: (u: URL) => u.hostname === '127.0.0.1', authHeaders: perCallAuth(h) });
 
     const card = await client.loadCard();
     assert.ok(card.ok, JSON.stringify(card));
@@ -82,11 +92,12 @@ test('Arya A2aClient drives a full builder conversation', async () => {
     const q = dataOf(task, 'question-');
     assert.equal(q.kind, 'question');
 
-    const s1 = await drain(client.sendStreamingMessage(params({ data: { kind: 'answer', questionId: q.questionId, optionIds: ['all'] } }, taskId)));
+    const s1 = await drain(client.sendStreamingMessage(params({ data: { kind: 'answer', questionId: q.questionId, optionIds: ['all'] } }, taskId)), 'TASK_STATE_INPUT_REQUIRED');
     assert.equal(s1[0].type, 'bound');
-    const end1 = s1[s1.length - 1];
-    assert.equal(end1.type, 'end');
-    console.log(`  answer stream ended as ${end1.end.kind}${end1.end.reason ? ` (${end1.end.reason})` : ''}, ${s1.filter((e) => e.type === 'status').length} status events`);
+    const last1 = s1[s1.length - 1];
+    assert.deepEqual([last1.type, last1.state], ['status', 'TASK_STATE_INPUT_REQUIRED'], JSON.stringify(last1));
+    assert.ok(!s1.some((e) => e.type === 'end' || e.type === 'failed'), 'the stream stays open at input-required');
+    console.log(`  answer stream still open at input-required after ${s1.filter((e) => e.type === 'status').length} status events; client hung up`);
     task = await settle(client, taskId);
     const plan = dataOf(task, 'plan-');
     assert.equal(plan.kind, 'plan_card');
@@ -96,7 +107,7 @@ test('Arya A2aClient drives a full builder conversation', async () => {
     console.log(`  text "approve" failure: kind=${textApprove.failure.kind} providerCode=${textApprove.failure.providerCode}`);
     assert.equal(textApprove.failure.providerCode, 'approval_signature_required');
 
-    const a1 = await client.sendMessage(params(H.approval(h.dash, plan.cardId, plan.planHash, 'approve', h.clock.now), taskId));
+    const a1 = await client.sendMessage(params(H.approval(h.dash, plan.cardId, plan.planHash, 'approve', h.clock.now, STORE), taskId));
     assert.ok(a1.ok, JSON.stringify(a1));
     task = await settle(client, taskId);
     const pub = dataOf(task, 'publish-');
@@ -104,7 +115,7 @@ test('Arya A2aClient drives a full builder conversation', async () => {
     assert.ok(dataOf(task, 'preview'));
     assert.ok(dataOf(task, 'test-report'));
 
-    const s2 = await drain(client.sendStreamingMessage(params(H.approval(h.dash, pub.cardId, pub.versionHash, 'approve', h.clock.now), taskId)));
+    const s2 = await drain(client.sendStreamingMessage(params(H.approval(h.dash, pub.cardId, pub.versionHash, 'approve', h.clock.now, STORE), taskId)));
     const end2 = s2[s2.length - 1].end;
     console.log(`  publish stream ended as ${end2.kind} ${end2.reason ?? ""}`);
     assert.equal(end2.kind, 'task-terminal');
@@ -112,10 +123,20 @@ test('Arya A2aClient drives a full builder conversation', async () => {
     const finalKinds = end2.artifacts.map((a: any) => a.parts[0].value.kind);
     assert.ok(finalKinds.includes('done') && finalKinds.includes('install_ready'), finalKinds.join(','));
 
+    const resumed = await drain(client.subscribeToTask(taskId, { resumeAfter: '0' }));
+    const endR = resumed[resumed.length - 1].end;
+    console.log(`  resume from 0 on the completed task ended as ${endR.kind} with ${endR.artifacts?.length ?? 0} artifacts`);
+    assert.equal(resumed[0].task.metadata.builder.snapshot, 'as-of-cursor');
+    assert.equal(endR.kind, 'task-terminal');
+    assert.equal(endR.state, 'TASK_STATE_COMPLETED');
+    assert.ok(endR.artifacts.some((a: any) => a.artifactId.startsWith('question-')));
+
     const replay = await client.sendMessage(params({ data: { kind: 'new_request', text: 'Show a free shipping banner' } }, undefined, firstId));
     assert.ok(replay.ok);
     assert.equal(replay.value.task.id, taskId);
-    assert.equal(replay.value.task.metadata.builder.duplicate, true);
+    assert.equal(replay.value.task.state, 'TASK_STATE_COMPLETED');
+    assert.deepEqual(replay.value.task.artifacts, sent.value.task.artifacts);
+    assert.equal(sent.value.task.artifacts[0].artifactId, 'send-result');
 
     const list = await client.listTasks({ pageSize: 10 });
     assert.ok(list.ok, JSON.stringify(list));
@@ -134,6 +155,31 @@ test('Arya A2aClient drives a full builder conversation', async () => {
 
     const tooLong = await client.sendMessage(params({ data: { kind: 'new_request', text: 'x'.repeat(4001) } }));
     assert.equal(tooLong.failure.providerCode, 'text_too_long');
+
+    const ended = await client.sendMessage(params({ data: { kind: 'answer', questionId: 'q-audience', optionIds: ['all'] } }, extra.value.task.id));
+    assert.equal(ended.ok, false);
+    assert.deepEqual([ended.failure.providerCode, ended.failure.providerTaskId], ['task_ended', extra.value.task.id]);
+  } finally {
+    await h.close();
+  }
+});
+
+test('Arya A2aClient still works over client_credentials, and sees 429 with Retry-After', async () => {
+  STORE = H.STORE as string;
+  const h = await H.start({ claimPrefix: 'kalp', limits: { writesPerMinute: 2 } });
+  try {
+    const token = await aryaToken(h, ['app.build', 'app.read']);
+    const client = new A2aClient({ baseUrl: h.url, isUrlAllowed: (u: URL) => u.hostname === '127.0.0.1', authHeaders: () => ({ Authorization: `Bearer ${token}` }) });
+    const sent = await client.sendMessage(params({ data: { kind: 'new_request', text: 'A banner' } }));
+    assert.ok(sent.ok, JSON.stringify(sent));
+    assert.ok((await client.listTasks({ pageSize: 10 })).ok);
+    const typed = await client.sendMessage(params({ text: 'a plain reply' }, sent.value.task.id));
+    assert.equal(typed.failure.providerCode, 'typed_part_required');
+    const rl = await client.sendMessage(params({ data: { kind: 'new_request', text: 'Over the write limit' } }));
+    assert.equal(rl.ok, false);
+    console.log(`  write over the limit: kind=${rl.failure.kind} status=${rl.failure.status} providerCode=${rl.failure.providerCode} retryAfterMs=${rl.failure.retryAfterMs}`);
+    assert.deepEqual([rl.failure.kind, rl.failure.status, rl.failure.providerCode], ['rejected', 429, 'rate_limited']);
+    assert.ok(rl.failure.retryAfterMs > 0);
   } finally {
     await h.close();
   }

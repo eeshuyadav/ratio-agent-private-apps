@@ -5,10 +5,11 @@ import { turnIdFor } from '../../contract/src/index.ts';
 import { artifactOf, CONTRACT_VERSION, dataPart, validateOutput, type ParsedSend } from './contract.ts';
 import { A2aError, fail } from './errors.ts';
 import type { Repository } from './store.ts';
-import { TASK_STATES, TERMINAL, type Message, type Principal, type StreamEvent, type TaskRecord, type TaskState } from './types.ts';
+import { TASK_STATES, TERMINAL, waitingFor, type Message, type Principal, type StreamEvent, type TaskRecord, type TaskState } from './types.ts';
 
 export const IDEMPOTENCY_RETENTION_MS = 30 * 24 * 3_600_000;
 export const DEFAULT_PAUSE_AFTER_MS = 30 * 60_000;
+export const IN_FLIGHT_MS = 60_000;
 
 export interface EngineOptions {
   readonly repo: Repository;
@@ -19,15 +20,29 @@ export interface EngineOptions {
   readonly pauseAfterMs?: number;
 }
 
-export type Listener = (ev: StreamEvent, task: TaskRecord) => void;
+export type Listener = (ev: StreamEvent, task: TaskRecord, seq: number) => void;
+
+export interface SendOutcome {
+  readonly task: TaskRecord;
+  readonly duplicate: boolean;
+  readonly snapshot: Record<string, unknown>;
+  readonly answer: string;
+  readonly cursor: number;
+  readonly off?: () => void;
+}
 
 type Rec = Record<string, unknown>;
 const isRec = (v: unknown): v is Rec => typeof v === 'object' && v !== null && !Array.isArray(v);
 const iso = (ms: number): string => new Date(ms).toISOString();
-const INTERRUPTED: ReadonlySet<TaskState> = new Set(['TASK_STATE_INPUT_REQUIRED']);
 
-export function settled(state: TaskState): boolean {
-  return TERMINAL.has(state) || INTERRUPTED.has(state);
+export function fingerprint(m: Message): string {
+  const meta = isRec(m.metadata) ? Object.fromEntries(Object.entries(m.metadata).map(([k, v]) => [k, isRec(v) ? Object.fromEntries(Object.entries(v).filter(([f]) => f !== 'traceparent')) : v])) : null;
+  return createHash('sha256').update(canonical({ parts: m.parts, taskId: m.taskId ?? null, contextId: m.contextId ?? null, metadata: meta })).digest('hex');
+}
+
+function sendResult(messageId: string, t: TaskRecord, at: number): string {
+  const data = { messageId, taskId: t.id, contextId: t.appId, acceptedAt: iso(at) };
+  return JSON.stringify({ artifactId: 'send-result', name: 'send-result', parts: [{ data, mediaType: 'application/json' }], metadata: { kind: 'send-result' } });
 }
 
 function canonical(v: unknown): string {
@@ -74,12 +89,13 @@ export class Engine {
   }
 
   private async emit(task: TaskRecord, ev: StreamEvent): Promise<void> {
-    await this.repo.appendEvent(task.id, this.now(), ev);
-    for (const fn of [...(this.listeners.get(task.id) ?? [])]) fn(ev, task);
+    const seq = await this.repo.appendEvent(task.id, this.now(), ev);
+    for (const fn of [...(this.listeners.get(task.id) ?? [])]) fn(ev, task, seq);
   }
 
   private statusEvent(task: TaskRecord, metadata?: Rec): StreamEvent {
-    return { statusUpdate: { taskId: task.id, contextId: task.appId, status: this.status(task), ...(metadata ? { metadata } : {}) } };
+    const waiting = task.state === 'TASK_STATE_INPUT_REQUIRED' && task.open ? { [this.metaKey]: { waitingFor: waitingFor(task.open), ...((metadata?.[this.metaKey] as Rec | undefined) ?? {}) } } : metadata;
+    return { statusUpdate: { taskId: task.id, contextId: task.appId, status: this.status(task), ...(waiting ? { metadata: waiting } : {}) } };
   }
 
   private status(task: TaskRecord): Rec {
@@ -93,7 +109,7 @@ export class Engine {
 
   private checkMerchant(p: Principal, parsed: ParsedSend): void {
     const m = parsed.meta;
-    if (m.storeId !== p.storeId || m.userId !== p.userId) fail('forbidden', { reason: 'merchant', detail: 'metadata store or user does not match the token' });
+    if (m.storeId !== p.storeId || (p.userId !== null && m.userId !== p.userId)) fail('forbidden', { reason: 'merchant', detail: 'metadata store or user does not match the token' });
     if (m.mid !== null && m.mid !== p.mid) fail('forbidden', { reason: 'merchant', detail: 'mid is not in the token' });
   }
 
@@ -107,26 +123,47 @@ export class Engine {
     return t;
   }
 
-  send(p: Principal, parsed: ParsedSend, listener?: Listener): Promise<{ task: TaskRecord; duplicate: boolean; snapshot: Rec; off?: () => void }> {
-    return this.serial(async () => {
-      this.checkMerchant(p, parsed);
-      const hash = createHash('sha256').update(canonical({ m: parsed.message, h: parsed.historyLength ?? null })).digest('hex');
-      const seen = await this.repo.getIdempotency(p.clientId, p.storeId, parsed.messageId);
-      if (seen && this.now() - seen.createdAt < IDEMPOTENCY_RETENTION_MS) {
-        if (seen.hash !== hash) fail('idempotency_conflict');
+  async taskFor(p: Principal, id: unknown): Promise<TaskRecord> {
+    this.needScope(p, 'app.read');
+    if (typeof id !== 'string') fail('invalid_request', { detail: 'id is required' });
+    return this.ownTask(p, id as string);
+  }
+
+  async send(p: Principal, parsed: ParsedSend, listener?: Listener): Promise<SendOutcome> {
+    this.checkMerchant(p, parsed);
+    const hash = fingerprint(parsed.message);
+    const now = this.now();
+    const claim = await this.repo.claimIdempotency(p.clientId, p.storeId, parsed.messageId, hash, now, now - IN_FLIGHT_MS, now - IDEMPOTENCY_RETENTION_MS);
+    if (!claim.claimed) {
+      const seen = claim.existing;
+      if (seen.hash !== hash) fail('idempotency_conflict');
+      if (seen.state === 'pending') fail('in_progress');
+      return this.serial(async () => {
         const task = (await this.repo.getTask(seen.taskId)) as TaskRecord;
         const off = listener ? this.subscribe(task.id, listener) : undefined;
-        return { task, duplicate: true, snapshot: await this.snapshot(task, { historyLength: parsed.historyLength, duplicate: true, includeArtifacts: !listener || TERMINAL.has(task.state) }), off };
+        const answer = seen.answer ?? sendResult(parsed.messageId, task, seen.createdAt);
+        const snapshot = await this.snapshot(task, { historyLength: parsed.historyLength, includeArtifacts: !!listener && TERMINAL.has(task.state) });
+        return { task, duplicate: true, snapshot, answer, cursor: await this.repo.lastSeq(task.id), off };
+      });
+    }
+    return this.serial(async () => {
+      let accepted: { task: TaskRecord; input: BuilderInput | null; answer: string };
+      try {
+        accepted = await this.repo.tx(() => this.accept(p, parsed, hash));
+      } catch (e) {
+        await this.repo.releaseIdempotency(p.clientId, p.storeId, parsed.messageId, now);
+        throw e;
       }
-      const { task, input } = await this.repo.tx(() => this.accept(p, parsed, hash));
+      const { task, input, answer } = accepted;
       const off = listener ? this.subscribe(task.id, listener) : undefined;
-      const snapshot = await this.snapshot(task, { historyLength: parsed.historyLength, includeArtifacts: !listener || TERMINAL.has(task.state) });
+      const snapshot = await this.snapshot(task, { historyLength: parsed.historyLength, includeArtifacts: !!listener && TERMINAL.has(task.state) });
+      const cursor = await this.repo.lastSeq(task.id);
       if (input) setImmediate(() => this.dispatch(task.id, input, turnIdFor(parsed.messageId)));
-      return { task, duplicate: false, snapshot, off };
+      return { task, duplicate: false, snapshot, answer, cursor, off };
     });
   }
 
-  private async accept(p: Principal, parsed: ParsedSend, hash: string): Promise<{ task: TaskRecord; input: BuilderInput | null }> {
+  private async accept(p: Principal, parsed: ParsedSend, hash: string): Promise<{ task: TaskRecord; input: BuilderInput | null; answer: string }> {
     const now = this.now();
     const input = parsed.input;
     let task: TaskRecord;
@@ -154,7 +191,7 @@ export class Engine {
         clientId: p.clientId,
         storeId: p.storeId,
         mid: p.mid,
-        userId: p.userId,
+        userId: parsed.meta.userId,
         intent: req.appId === null ? 'app.build' : 'app.edit',
         state: 'TASK_STATE_SUBMITTED',
         open: null,
@@ -177,15 +214,20 @@ export class Engine {
     }
     await this.repo.putTask(task);
     await this.repo.appendMessage(task.id, { ...parsed.message, taskId: task.id, contextId: task.appId });
-    await this.repo.putIdempotency(p.clientId, p.storeId, parsed.messageId, { hash, taskId: task.id, createdAt: now });
+    const answer = sendResult(parsed.messageId, task, now);
+    await this.repo.putIdempotency(p.clientId, p.storeId, parsed.messageId, { hash, taskId: task.id, createdAt: now, state: 'sent', answer });
     if (task.state === 'TASK_STATE_WORKING' || task.state === 'TASK_STATE_CANCELED') await this.emit(task, this.statusEvent(task));
-    return { task, input: next };
+    return { task, input: next, answer };
   }
 
   private continueWith(task: TaskRecord, input: Exclude<ParsedSend['input'], { kind: 'new_request' }>, p: Principal): BuilderInput | null {
     const open = task.open;
     const resumed = task.paused;
     if (input.kind === 'text') {
+      if (open?.kind === 'continue') {
+        this.markWorking(task);
+        return { kind: 'continue' };
+      }
       if (open && open.kind !== 'question') fail('approval_signature_required');
       return fail('typed_part_required');
     }
@@ -205,7 +247,7 @@ export class Engine {
       this.markWorking(task);
       return { kind: 'answer', questionId: input.questionId, optionIds: input.optionIds, text: input.text, resumed };
     }
-    if (!open || open.kind === 'question' || open.id !== input.cardId) return fail('card_closed');
+    if (!open || (open.kind !== 'plan_card' && open.kind !== 'publish_card') || open.id !== input.cardId) return fail('card_closed');
     const verdict = verifyApproval(input, p.storeId, this.keys, this.now());
     if (!verdict.ok) fail('approval_invalid', { reason: verdict.reason });
     if (input.hash !== open.hash) fail('hash_mismatch');
@@ -317,6 +359,11 @@ export class Engine {
         if (app && t.approvedPublish && out.version === t.approvedPublish.version) await this.repo.putApp({ ...app, publishedVersion: out.version });
         t.state = 'TASK_STATE_COMPLETED';
         statusChanged = true;
+      } else if (out.kind === 'problem' && out.limit === 'budget') {
+        if (t.open) throw new Error('only one open question or card at a time');
+        t.open = { kind: 'continue', id: `continue-${randomUUID()}` };
+        t.state = 'TASK_STATE_INPUT_REQUIRED';
+        statusChanged = true;
       } else if (out.kind === 'problem') {
         t.state = out.retrying ? 'TASK_STATE_WORKING' : 'TASK_STATE_FAILED';
         if (!out.retrying) t.open = null;
@@ -340,7 +387,7 @@ export class Engine {
     });
   }
 
-  async snapshot(t: TaskRecord, o: { historyLength?: number; duplicate?: boolean; includeArtifacts?: boolean } = {}): Promise<Rec> {
+  async snapshot(t: TaskRecord, o: { historyLength?: number; includeArtifacts?: boolean; asOfCursor?: boolean } = {}): Promise<Rec> {
     const block: Rec = {
       appId: t.appId,
       storeId: t.storeId,
@@ -349,9 +396,11 @@ export class Engine {
       paused: t.paused,
       ...(t.pausedAt ? { pausedAt: iso(t.pausedAt) } : {}),
       open: t.open ? { kind: t.open.kind, id: t.open.id } : null,
-      ...(o.duplicate ? { duplicate: true } : {}),
+      ...(t.open && t.state === 'TASK_STATE_INPUT_REQUIRED' ? { waitingFor: waitingFor(t.open) } : {}),
+      ...(o.asOfCursor ? { snapshot: 'as-of-cursor' } : {}),
     };
-    const out: Rec = { id: t.id, contextId: t.appId, status: this.status(t), metadata: { contractVersion: CONTRACT_VERSION, [this.metaKey]: block } };
+    const status = o.asOfCursor ? { state: 'TASK_STATE_WORKING', timestamp: iso(t.updatedAt) } : this.status(t);
+    const out: Rec = { id: t.id, contextId: t.appId, status, metadata: { contractVersion: CONTRACT_VERSION, [this.metaKey]: block } };
     if (o.includeArtifacts !== false) {
       const artifacts = await this.repo.artifacts(t.id);
       if (artifacts.length > 0) out.artifacts = artifacts;
@@ -457,13 +506,13 @@ export class Engine {
     });
   }
 
-  async waitSettled(taskId: string, timeoutMs: number): Promise<void> {
+  async waitStarted(taskId: string, timeoutMs: number): Promise<void> {
     const t = await this.repo.getTask(taskId);
-    if (!t || settled(t.state)) return;
+    if (!t || t.state !== 'TASK_STATE_SUBMITTED') return;
     await new Promise<void>((resolve) => {
       const timer = setTimeout(done, timeoutMs);
       const off = this.subscribe(taskId, (_ev, task) => {
-        if (settled(task.state)) done();
+        if (task.state !== 'TASK_STATE_SUBMITTED') done();
       });
       function done(): void {
         clearTimeout(timer);

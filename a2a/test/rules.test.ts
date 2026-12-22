@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { approval, data, keyPair, message, openCard, rpc, sse, start, waitFor, type Harness } from './helpers.ts';
+import { answerText, approval, data, keyPair, message, openCard, rpc, rpcRaw, sse, start, waitFor, type Harness } from './helpers.ts';
 
 let h: Harness;
 let token: string;
@@ -66,13 +66,17 @@ test('an approval with the wrong hash or card is rejected', async () => {
 
 test('a replayed messageId returns the same task and starts nothing new', async () => {
   const params = message(data({ kind: 'new_request', text: 'A size chart' }), { messageId: '0190f0b0-0000-7000-8000-000000000001' });
-  const first = await rpc(h.url, token, 'SendMessage', params);
+  const firstRaw = await rpcRaw(h.url, token, 'SendMessage', params);
+  const first = { body: JSON.parse(firstRaw.text) };
   await h.srv.engine.idle();
   const calls = h.backend.calls.length;
-  const again = await rpc(h.url, token, 'SendMessage', params);
+  const againRaw = await rpcRaw(h.url, token, 'SendMessage', params);
+  const again = { body: JSON.parse(againRaw.text) };
   assert.equal(again.body.result.task.id, first.body.result.task.id);
-  assert.equal(again.body.result.task.metadata.builder.duplicate, true);
-  assert.equal(first.body.result.task.metadata.builder.duplicate, undefined);
+  assert.equal(answerText(againRaw.text), answerText(firstRaw.text));
+  assert.equal(first.body.result.task.status.state, 'TASK_STATE_SUBMITTED');
+  assert.equal(again.body.result.task.status.state, 'TASK_STATE_INPUT_REQUIRED');
+  assert.equal(again.body.result.task.metadata.builder.duplicate, undefined);
   const streamed = await sse(h.url, token, 'SendStreamingMessage', params);
   assert.equal(streamed.events[0].result.task.id, first.body.result.task.id);
   await h.srv.engine.idle();
@@ -88,7 +92,8 @@ test('a replayed messageId returns the same task and starts nothing new', async 
   await waitFor(h, token, id, waiting);
   const answers = h.backend.calls.filter((c) => c.kind === 'answer').length;
   const replay = await rpc(h.url, token, 'SendMessage', answer);
-  assert.equal(replay.body.result.task.metadata.builder.duplicate, true);
+  assert.equal(replay.body.result.task.id, id);
+  assert.equal(replay.body.result.task.artifacts[0].artifactId, 'send-result');
   await h.srv.engine.idle();
   assert.equal(h.backend.calls.filter((c) => c.kind === 'answer').length, answers);
 });
@@ -125,8 +130,10 @@ test('cancel by CancelTask and by a cancel part', async () => {
   const again = await rpc(h.url, token, 'CancelTask', { id: a.id });
   assert.equal(again.body.error.code, -32002);
   const after = await rpc(h.url, token, 'SendMessage', message(data({ kind: 'answer', questionId: 'q-audience', optionIds: ['all'] }), { taskId: a.id }));
-  assert.equal(after.body.error.code, -32004);
+  assert.equal(after.body.error.code, -32050);
   assert.equal(err(after), 'task_ended');
+  assert.equal(after.body.error.data.taskId, a.id);
+  assert.equal(after.body.error.message, 'The task has ended and takes no more messages');
   const b = await toQuestion();
   const c2 = await rpc(h.url, token, 'SendMessage', message(data({ kind: 'cancel', reason: 'changed my mind' }), { taskId: b.id }));
   assert.equal(c2.body.result.task.status.state, 'TASK_STATE_CANCELED');
@@ -181,26 +188,27 @@ test('tasks, events and idempotency keys survive a restart', async () => {
     const one = await start({ dbPath });
     const t1 = await one.token(['app.build', 'app.read']);
     const params = message(data({ kind: 'new_request', text: 'A banner' }), { messageId: 'durable-1' });
-    const first = await rpc(one.url, t1, 'SendMessage', params);
+    const firstRaw = await rpcRaw(one.url, t1, 'SendMessage', params);
+    const first = { body: JSON.parse(firstRaw.text) };
     await waitFor(one, t1, first.body.result.task.id, waiting);
     await one.close();
     const two = await start({ dbPath, arya: one.arya, dash: one.dash });
     const t2 = await two.token(['app.build', 'app.read']);
     const got = await rpc(two.url, t2, 'GetTask', { id: first.body.result.task.id, historyLength: 0 });
     assert.equal(got.body.result.status.state, 'TASK_STATE_INPUT_REQUIRED');
-    const replay = await rpc(two.url, t2, 'SendMessage', params);
-    assert.equal(replay.body.result.task.id, first.body.result.task.id);
-    assert.equal(replay.body.result.task.metadata.builder.duplicate, true);
+    const replayRaw = await rpcRaw(two.url, t2, 'SendMessage', params);
+    assert.equal(JSON.parse(replayRaw.text).result.task.id, first.body.result.task.id);
+    assert.equal(answerText(replayRaw.text), answerText(firstRaw.text));
     await two.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('a blocking SendMessage waits for the first question', async () => {
+test('a blocking SendMessage returns once the task is working, not at the first question', async () => {
   const p = message(data({ kind: 'new_request', text: 'A sticky add to cart button' })) as any;
   p.configuration = { historyLength: 0 };
   const r = await rpc(h.url, token, 'SendMessage', p);
-  assert.equal(r.body.result.task.status.state, 'TASK_STATE_INPUT_REQUIRED');
-  assert.equal(r.body.result.task.metadata.builder.open.kind, 'question');
+  assert.equal(r.body.result.task.status.state, 'TASK_STATE_WORKING');
+  assert.equal(r.body.result.task.metadata.builder.open, null);
 });

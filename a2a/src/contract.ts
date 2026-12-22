@@ -208,7 +208,7 @@ const OUTPUT_KEYS: Record<string, readonly string[]> = {
   publish_card: ['kind', 'cardId', 'version', 'versionHash', 'goesLive', 'canAccess'],
   install_ready: ['kind', 'version', 'installUrl'],
   done: ['kind', 'summary', 'changes', 'version'],
-  problem: ['kind', 'what', 'next', 'retrying'],
+  problem: ['kind', 'what', 'next', 'retrying', 'limit'],
 };
 
 function strictKeys(o: Rec, allowed: readonly string[], where: string): void {
@@ -284,7 +284,9 @@ export function validateOutput(raw: unknown): BuilderOutput {
       return { kind: 'done', summary: short(o.summary, 'summary', LIMITS.summary), changes: list(o.changes, 'changes'), version: o.version === null ? null : semver(o.version, 'version') };
     case 'problem':
       if (typeof o.retrying !== 'boolean') throw new Error('retrying must be a boolean');
-      return { kind: 'problem', what: short(o.what, 'what'), next: short(o.next, 'next'), retrying: o.retrying };
+      if (o.limit !== undefined && o.limit !== 'budget') throw new Error('limit must be budget');
+      if (o.limit === 'budget' && o.retrying) throw new Error('a budget limit pauses the task, so retrying must be false');
+      return { kind: 'problem', what: short(o.what, 'what'), next: short(o.next, 'next'), retrying: o.retrying, ...(o.limit === 'budget' ? { limit: 'budget' as const } : {}) };
     default:
       throw new Error('unknown output kind');
   }

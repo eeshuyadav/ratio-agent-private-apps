@@ -27,7 +27,7 @@ export type { Intent } from '../../contract/src/index.ts';
 export interface Principal {
   readonly clientId: string;
   readonly storeId: string;
-  readonly userId: string;
+  readonly userId: string | null;
   readonly mid: string | null;
   readonly scopes: readonly string[];
 }
@@ -57,7 +57,12 @@ export type {
 export type OpenItem =
   | { readonly kind: 'question'; readonly id: string; readonly question: Question }
   | { readonly kind: 'plan_card'; readonly id: string; readonly hash: string }
-  | { readonly kind: 'publish_card'; readonly id: string; readonly hash: string; readonly version: string };
+  | { readonly kind: 'publish_card'; readonly id: string; readonly hash: string; readonly version: string }
+  | { readonly kind: 'continue'; readonly id: string };
+
+export type WaitingFor = 'answer' | 'approval' | 'continue';
+
+export const waitingFor = (open: OpenItem): WaitingFor => (open.kind === 'question' ? 'answer' : open.kind === 'continue' ? 'continue' : 'approval');
 
 export interface Part {
   readonly text?: string;

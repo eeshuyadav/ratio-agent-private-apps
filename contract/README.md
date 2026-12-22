@@ -28,6 +28,10 @@ behaviour changes.
   refused, hashes are lowercase sha256 hex, versions are `MAJOR.MINOR.PATCH`,
   `expiresAt` is ISO UTC, `screenshots` is required, a passed report cannot
   hold a failing item.
+- **Budget pause**: `problem` has an optional `limit: "budget"` (with `retrying: false`). The A2A server then pauses
+  the task waiting for `continue` instead of failing it, and the merchant's reply reaches the backend as the
+  `continue` event, now also a `BuilderInput`. Both additions are optional, so earlier outputs and backends are
+  unchanged and `CONTRACT_VERSION` stays `1.0.0`.
 - **STATE.json and phases**: `builder-memory` (enforced, tested). Two phases
   the kit needs were added (`reviewing`, `publishing`); the kit's gate, slice
   and attempt fields became a strict `work` block. `openQuestion.options` now

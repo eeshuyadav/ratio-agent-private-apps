@@ -95,6 +95,7 @@ export interface Problem {
   readonly what: string;
   readonly next: string;
   readonly retrying: boolean;
+  readonly limit?: 'budget';
 }
 
 export type BuilderOutput = Question | PlanCard | Progress | Preview | TestReport | PublishCard | InstallReady | Done | Problem;
@@ -113,6 +114,7 @@ export function taskStateAfter(o: BuilderOutput): TaskStateAfter {
     case 'done':
       return 'TASK_STATE_COMPLETED';
     case 'problem':
+      if (o.limit === 'budget') return 'TASK_STATE_INPUT_REQUIRED';
       return o.retrying ? 'TASK_STATE_WORKING' : 'TASK_STATE_FAILED';
     default:
       return 'unchanged';

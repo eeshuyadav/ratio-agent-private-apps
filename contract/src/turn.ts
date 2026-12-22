@@ -21,7 +21,8 @@ export type BuilderInput =
       readonly resumed: boolean;
     }
   | { readonly kind: 'cancel'; readonly reason: string | null }
-  | { readonly kind: 'pause' };
+  | { readonly kind: 'pause' }
+  | { readonly kind: 'continue' };
 
 export type TurnEvent = BuilderInput | { readonly kind: 'continue' };
 

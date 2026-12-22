@@ -3,10 +3,21 @@ import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { AppRecord, Artifact, Message, StreamEvent, TaskRecord, TaskState } from './types.ts';
 
+export type IdempotencyState = 'pending' | 'sent';
+
 export interface IdempotencyRecord {
   readonly hash: string;
   readonly taskId: string;
   readonly createdAt: number;
+  readonly state?: IdempotencyState;
+  readonly answer?: string | null;
+}
+
+export type ClaimResult = { readonly claimed: true } | { readonly claimed: false; readonly existing: IdempotencyRecord };
+
+export interface StoredEvent {
+  readonly seq: number;
+  readonly event: StreamEvent;
 }
 
 export interface TokenRecord {
@@ -39,10 +50,14 @@ export interface Repository {
   putArtifact(taskId: string, artifact: Artifact): Promise<void>;
   artifacts(taskId: string): Promise<Artifact[]>;
   appendEvent(taskId: string, at: number, event: StreamEvent): Promise<number>;
+  lastSeq(taskId: string): Promise<number>;
+  events(taskId: string, afterSeq: number, limit?: number): Promise<StoredEvent[]>;
   appendMessage(taskId: string, message: Message): Promise<void>;
   messages(taskId: string): Promise<Message[]>;
   getIdempotency(clientId: string, storeId: string, messageId: string): Promise<IdempotencyRecord | null>;
   putIdempotency(clientId: string, storeId: string, messageId: string, rec: IdempotencyRecord): Promise<void>;
+  claimIdempotency(clientId: string, storeId: string, messageId: string, hash: string, now: number, staleBefore: number, expiredBefore: number): Promise<ClaimResult>;
+  releaseIdempotency(clientId: string, storeId: string, messageId: string, claimedAt: number): Promise<void>;
   putToken(hash: string, rec: TokenRecord): Promise<void>;
   getToken(hash: string): Promise<TokenRecord | null>;
   useJti(clientId: string, jti: string, exp: number, now: number): Promise<boolean>;
@@ -72,7 +87,7 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE TABLE IF NOT EXISTS idempotency (
   client_id TEXT NOT NULL, store_id TEXT NOT NULL, message_id TEXT NOT NULL, hash TEXT NOT NULL, task_id TEXT NOT NULL,
-  created_at INTEGER NOT NULL, PRIMARY KEY (client_id, store_id, message_id)
+  created_at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'sent', answer TEXT, PRIMARY KEY (client_id, store_id, message_id)
 );
 CREATE TABLE IF NOT EXISTS tokens (
   hash TEXT PRIMARY KEY, json TEXT NOT NULL, expires_at INTEGER NOT NULL
@@ -86,6 +101,7 @@ CREATE TABLE IF NOT EXISTS app_memory (
 `;
 
 type Row = Record<string, unknown>;
+const JTI_PURGE_MARGIN_S = 120;
 const TERMINAL_SQL = `('TASK_STATE_COMPLETED','TASK_STATE_FAILED','TASK_STATE_CANCELED','TASK_STATE_REJECTED')`;
 
 export class SqliteRepository implements Repository {
@@ -97,6 +113,9 @@ export class SqliteRepository implements Repository {
     this.db = new DatabaseSync(path);
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
     this.db.exec(SCHEMA);
+    const cols = (this.db.prepare('PRAGMA table_info(idempotency)').all() as Row[]).map((r) => String(r.name));
+    if (!cols.includes('state')) this.db.exec("ALTER TABLE idempotency ADD COLUMN state TEXT NOT NULL DEFAULT 'sent'");
+    if (!cols.includes('answer')) this.db.exec('ALTER TABLE idempotency ADD COLUMN answer TEXT');
   }
 
   async tx<T>(fn: () => Promise<T>): Promise<T> {
@@ -189,6 +208,15 @@ export class SqliteRepository implements Repository {
     return seq;
   }
 
+  async lastSeq(taskId: string): Promise<number> {
+    return Number((this.db.prepare('SELECT COALESCE(MAX(seq), 0) AS n FROM events WHERE task_id = ?').get(taskId) as Row).n);
+  }
+
+  async events(taskId: string, afterSeq: number, limit = 1000): Promise<StoredEvent[]> {
+    const rows = this.db.prepare('SELECT seq, json FROM events WHERE task_id = ? AND seq > ? ORDER BY seq LIMIT ?').all(taskId, afterSeq, limit) as Row[];
+    return rows.map((r) => ({ seq: Number(r.seq), event: JSON.parse(String(r.json)) as StreamEvent }));
+  }
+
   async appendMessage(taskId: string, m: Message): Promise<void> {
     const seq = Number((this.db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS n FROM messages WHERE task_id = ?').get(taskId) as Row).n);
     this.db.prepare('INSERT INTO messages (task_id, seq, json) VALUES (?, ?, ?)').run(taskId, seq, JSON.stringify(m));
@@ -200,14 +228,28 @@ export class SqliteRepository implements Repository {
   }
 
   async getIdempotency(clientId: string, storeId: string, messageId: string): Promise<IdempotencyRecord | null> {
-    const r = this.db.prepare('SELECT hash, task_id, created_at FROM idempotency WHERE client_id = ? AND store_id = ? AND message_id = ?').get(clientId, storeId, messageId) as Row | undefined;
-    return r ? { hash: String(r.hash), taskId: String(r.task_id), createdAt: Number(r.created_at) } : null;
+    const r = this.db.prepare('SELECT hash, task_id, created_at, state, answer FROM idempotency WHERE client_id = ? AND store_id = ? AND message_id = ?').get(clientId, storeId, messageId) as Row | undefined;
+    return r ? { hash: String(r.hash), taskId: String(r.task_id), createdAt: Number(r.created_at), state: r.state === 'pending' ? 'pending' : 'sent', answer: (r.answer as string | null) ?? null } : null;
   }
 
   async putIdempotency(clientId: string, storeId: string, messageId: string, rec: IdempotencyRecord): Promise<void> {
     this.db
-      .prepare('INSERT INTO idempotency (client_id, store_id, message_id, hash, task_id, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET hash = excluded.hash, task_id = excluded.task_id, created_at = excluded.created_at')
-      .run(clientId, storeId, messageId, rec.hash, rec.taskId, rec.createdAt);
+      .prepare(
+        'INSERT INTO idempotency (client_id, store_id, message_id, hash, task_id, created_at, state, answer) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET hash = excluded.hash, task_id = excluded.task_id, created_at = excluded.created_at, state = excluded.state, answer = excluded.answer',
+      )
+      .run(clientId, storeId, messageId, rec.hash, rec.taskId, rec.createdAt, rec.state ?? 'sent', rec.answer ?? null);
+  }
+
+  async claimIdempotency(clientId: string, storeId: string, messageId: string, hash: string, now: number, staleBefore: number, expiredBefore: number): Promise<ClaimResult> {
+    const existing = await this.getIdempotency(clientId, storeId, messageId);
+    const free = !existing || existing.createdAt < expiredBefore || (existing.state === 'pending' && existing.createdAt < staleBefore && existing.hash === hash);
+    if (!free) return { claimed: false, existing };
+    await this.putIdempotency(clientId, storeId, messageId, { hash, taskId: '', createdAt: now, state: 'pending', answer: null });
+    return { claimed: true };
+  }
+
+  async releaseIdempotency(clientId: string, storeId: string, messageId: string, claimedAt: number): Promise<void> {
+    this.db.prepare("DELETE FROM idempotency WHERE client_id = ? AND store_id = ? AND message_id = ? AND state = 'pending' AND created_at = ?").run(clientId, storeId, messageId, claimedAt);
   }
 
   async putToken(hash: string, rec: TokenRecord): Promise<void> {
@@ -220,7 +262,7 @@ export class SqliteRepository implements Repository {
   }
 
   async useJti(clientId: string, jti: string, exp: number, now: number): Promise<boolean> {
-    this.db.prepare('DELETE FROM jtis WHERE exp <= ?').run(Math.floor(now / 1000));
+    this.db.prepare('DELETE FROM jtis WHERE exp <= ?').run(Math.floor(now / 1000) - JTI_PURGE_MARGIN_S);
     this.db.prepare('DELETE FROM tokens WHERE expires_at <= ?').run(now);
     const r = this.db.prepare('INSERT INTO jtis (client_id, jti, exp) VALUES (?, ?, ?) ON CONFLICT DO NOTHING').run(clientId, jti, exp);
     return Number(r.changes) === 1;

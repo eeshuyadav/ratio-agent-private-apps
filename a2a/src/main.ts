@@ -14,6 +14,10 @@ const app = createBuilderServer({
   metadataKey: cfg.metadataKey,
   claimPrefix: cfg.claimPrefix,
   pauseAfterMs: cfg.pauseAfterMs,
+  serviceJwt: cfg.serviceJwt,
+  clientCredentials: cfg.clientCredentials,
+  allowedStores: cfg.allowedStores,
+  limits: cfg.limits,
   ...(cfg.publicUrl ? { publicUrl: cfg.publicUrl } : {}),
 });
 const url = await app.listen(cfg.port, cfg.host);
