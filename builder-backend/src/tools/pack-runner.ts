@@ -25,6 +25,6 @@ writeFileSync(
   )}\n`,
 );
 mkdirSync(path.dirname(out), { recursive: true });
-execFileSync('tar', ['-czf', out, '-C', stage, '.'], { env: { ...process.env, COPYFILE_DISABLE: '1' } });
+execFileSync('tar', ['--no-xattrs', '-czf', out, '-C', stage, '.']);
 rmSync(stage, { recursive: true, force: true });
 console.log(`builder runner packed into ${out} (sdk ${sdk})`);
