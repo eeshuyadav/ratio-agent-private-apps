@@ -63,7 +63,7 @@ export class TaskBook {
   private readonly file: string;
   private data: Record<string, LocalTask> | null = null;
 
-  constructor(file: string = process.env.BUILDER_TASKS_FILE ?? join(process.cwd(), "data", "builder-tasks.json")) {
+  constructor(file: string = process.env.BUILDER_TASKS_FILE ?? join(process.cwd(), "..", "data", "builder-web", "builder-tasks.json")) {
     this.file = file;
   }
 

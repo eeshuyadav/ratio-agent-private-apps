@@ -35,7 +35,7 @@ interface StoredKeys {
   readonly session: string;
 }
 
-export const defaultKeysFile = (): string => process.env.BUILDER_KEYS_FILE ?? join(process.cwd(), "data", "builder-keys.json");
+export const defaultKeysFile = (): string => process.env.BUILDER_KEYS_FILE ?? join(process.cwd(), "..", "data", "builder-web", "builder-keys.json");
 
 const thumbprint = (x: string): string => createHash("sha256").update(`{"crv":"Ed25519","kty":"OKP","x":"${x}"}`).digest("base64url");
 

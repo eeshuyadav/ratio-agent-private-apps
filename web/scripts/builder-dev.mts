@@ -99,9 +99,9 @@ function quickTunnel(target: string): Promise<string> {
   });
 }
 
-const keysFile = join(root, 'web', 'data', 'builder-keys.json');
+const keysFile = join(root, 'data', 'builder-web', 'builder-keys.json');
 const keys = loadKeys(keysFile);
-const jwks = writePublicJwks(join(root, 'web', 'data'), keys);
+const jwks = writePublicJwks(join(root, 'data', 'builder-web'), keys);
 log('dev', `dashboard keys ready (service kid ${keys.service.kid.slice(0, 8)}, approval kid ${keys.approval.kid.slice(0, 8)})`);
 
 const adminToken = process.env.BUILDER_ADMIN_TOKEN ?? randomBytes(24).toString('base64url');
@@ -171,7 +171,7 @@ if (!(await reachable(`http://127.0.0.1:${a2aPort}/healthz`, (s) => s === 200, 6
     ...process.env,
     A2A_URL: `http://127.0.0.1:${a2aPort}`,
     BUILDER_KEYS_FILE: keysFile,
-    BUILDER_TASKS_FILE: join(root, 'web', 'data', `builder-tasks-${backend}.json`),
+    BUILDER_TASKS_FILE: join(root, 'data', 'builder-web', `builder-tasks-${backend}.json`),
     BUILDER_ADMIN_TOKEN: adminToken,
     BUILDER_TRACE_URL: `http://127.0.0.1:${callbackPort}`,
   });
