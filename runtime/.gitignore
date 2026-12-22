@@ -4,3 +4,4 @@ node_modules
 dist
 cdk.out
 apps/zzpatest/
+apps/zzpub2/
