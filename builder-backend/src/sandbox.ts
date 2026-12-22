@@ -250,7 +250,7 @@ export class E2BSandboxProvider implements SandboxProvider {
       id: sbx.sandboxId,
       layout,
       writeFile: async (p, data) => {
-        await sbx.files.write(p, typeof data === 'string' ? data : (Buffer.from(data).buffer as ArrayBuffer));
+        await sbx.files.write(p, typeof data === 'string' ? data : (Uint8Array.from(data).buffer as ArrayBuffer));
       },
       readFile: async (p) => {
         try {

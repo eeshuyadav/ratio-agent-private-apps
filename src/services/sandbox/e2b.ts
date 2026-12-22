@@ -20,7 +20,7 @@ function wrap(sbx: Sandbox): SandboxHandle {
       await sbx.commands.run(cmd, { background: true, envs: opts.envs });
     },
     async write(path, data) {
-      await sbx.files.write(path, typeof data === 'string' ? data : Buffer.from(data).buffer);
+      await sbx.files.write(path, typeof data === 'string' ? data : Uint8Array.from(data).buffer);
     },
     async read(path) {
       return sbx.files.read(path, { format: 'bytes' });
