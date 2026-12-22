@@ -1,6 +1,6 @@
 ---
 name: plan-writer
-description: Writes the plan card the merchant approves (what shoppers see, what the merchant controls, data read or changed, what it will not do, acceptance checks), plus PRD.md, PLAN.md and DECISIONS.md, and computes the plan hash. Use when discovery has no blocking unknowns left, or when the merchant asks to change a plan that is not yet approved.
+description: Writes the plan card the merchant approves (what shoppers see, what the merchant controls, data read or changed, what it will not do, acceptance checks), plus PRD.md, PLAN.md and DECISIONS.md, and records the plan hash that emit_message returns. Use when discovery has no blocking unknowns left, or when the merchant asks to change a plan that is not yet approved.
 ---
 
 # plan-writer
@@ -47,7 +47,7 @@ approves exactly what the app may do. The dashboard shows approve and
 reject.
 
 ## Exit criteria
-- `planHash(card) == state.work.plan.hash == message.planHash`.
+- `state.work.plan.hash` is the `planHash` that `emit_message` returned for this card.
 - `wontDo` has at least one item. `storeData.changes` lists every Ratio
   write, naming what it changes, and every `write_*` scope has a line there.
 - `scopes` lists every scope the app needs and no more; the reviewer and the

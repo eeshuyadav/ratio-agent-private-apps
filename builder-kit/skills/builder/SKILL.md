@@ -10,7 +10,7 @@ description: Builds the approved app one slice per turn (handlers, manifest, ent
   turn the backend has already called `recordApproval` for the event
   (`kind: "approval"`, `cardKind: "plan_card"`, `decision: "approve"`,
   `verified: true`, `hash == STATE.work.plan.hash`) before the session starts.
-- `planHash` of the card in PLAN.md equals `STATE.work.plan.hash`.
+- The backend checks the approved plan hash before this turn starts; you do not recompute it.
 
 On the approving turn set `phase: "building"`.
 

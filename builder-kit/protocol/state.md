@@ -3,7 +3,7 @@
 `builder-memory/` owns storage, locking and validation. The schema is
 `contract/schema/state.schema.json` (copy: `state.schema.json`). Unknown fields
 are rejected, so the skills use exactly these names. Skills never write the
-file: they put a patch under `state` in `.builder/updates.json`.
+file: they send a patch under `state` with the `record_memory` tool.
 
 ```json
 {
