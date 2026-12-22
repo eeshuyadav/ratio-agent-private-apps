@@ -9,12 +9,13 @@ Select it in `a2a` with `BUILDER_BACKEND=sdk` (default `fake`, the scripted back
 ```
 a2a Engine ── BuilderBackend.handle(event) ──> SdkBuilderBackend (this package, runs next to a2a)
                                                  │  beginTurn (builder-memory), recordApproval, endTurn
-                                                 │  copies CLAUDE.md, skills, kit and memory into the sandbox
-                                                 │  starts the runner with the E2B command API, reads NDJSON
+                                                 │  checks the kit version once per sandbox, writes one spec per turn
+                                                 │  (memory files inside), reads NDJSON from one long-lived runner
                                                  ▼
 E2B sandbox (template ratio-private-app, one per app)
-  node /opt/builder-runner/src/runner/runner.ts <spec>     reads and deletes the spec file
-    query({ prompt, options })  ── claude child ──> ANTHROPIC_BASE_URL = control plane /llm (per-turn token)
+  node /opt/builder-runner/src/runner/serve.ts <inbox>     long-lived: one query() per sandbox, one user message per turn
+    local proxy 127.0.0.1 ── injects the per-turn token ──> control plane /llm and backend /builder/mcp
+  node /opt/builder-runner/src/runner/runner.ts <spec>     fallback: one process per turn, session resume
       sessionStore: HttpSessionStore ───────────────> backend /builder/session/{load,append,close}
       mcpServers.builder (http) ────────────────────> backend /builder/mcp
 ```
@@ -28,8 +29,11 @@ E2B sandbox (template ratio-private-app, one per app)
   - `request_provisioning`: stores a pending action, nothing else.
   - `run_checks`: runs the kit checks inside the sandbox.
 
-  The sandbox never holds S3, AWS or Ratio credentials. The backend copies memory files in before the turn and applies updates after it. `.builder/message.json` and `.builder/updates.json` are read as a fallback.
-- **Prompt.** The kit's `AGENTS.md` is written byte-identical as `CLAUDE.md`, the skills as `.claude/skills/*`, loaded by `settingSources: ['project']`. The system prompt is the `claude_code` preset plus a fixed `SYSTEM_APPEND`, with `excludeDynamicSections`, so the cached prefix is the same every turn. The kit folder (protocol, checks, platform types) sits outside the workspace (`/home/user/.kit`). App memory (the `beginTurn` prompt block) and the turn input go in the user message.
+  `emit_message` takes an optional `memory` field (same shape as `record_memory` updates). The message and the memory are validated first and applied together or not at all, so a turn ends in one call; the result carries `planHash` for a plan card and `recorded` keys. `record_memory` stays for saves in the middle of a turn.
+
+  The sandbox never holds S3, AWS or Ratio credentials. The backend puts the memory files in the turn spec (one write) and the runner writes them into `.builder/` before the turn; updates are applied after it. `.builder/message.json` and `.builder/updates.json` are read as a fallback.
+- **Prompt.** The kit's `AGENTS.md` is copied byte-identical as `CLAUDE.md`, the skills as `.claude/skills/*`, loaded by `settingSources: ['project']`. The system prompt is the `claude_code` preset plus a fixed `SYSTEM_APPEND`, with `excludeDynamicSections`, so the cached prefix is the same every turn. The kit folder (protocol, checks, platform types) sits outside the workspace (`/home/user/.kit`, a symlink into the kit store). App memory (the `beginTurn` prompt block) and the turn input go in the user message.
+- **Kit in the template.** `npm run kit:pack` writes `data/builder-kit.tgz` and `data/builder-kit.version` (the first 16 hex of the kit content hash). The template build extracts it read-only to `/opt/builder-kit/<version>/` (`CLAUDE.md`, `skills/`, `kit/`, `kit.version`). On the first turn for a sandbox the backend runs one shell command that finds `<version>` under `/opt/builder-kit` or `/home/user/.builder-kit` and points `/home/user/.kit` at it. When the template is older than the repo kit, the backend uploads the kit once as one tar archive to `/home/user/.builder-kit/<version>/`. The version is stored in the `sandboxes` row (`kit_version`), so later turns, and a restarted backend, skip the check. Every turn the runner copies `CLAUDE.md` and the skills from the kit store into the workspace when they differ, which also undoes tampering.
 
 ## `query()` options
 
@@ -48,7 +52,7 @@ Built by `src/runner/options.ts`:
 | `mcpServers` | `builder`: http, bearer token | delivered over stdin, so the token is not in argv or env |
 | `strictMcpConfig` | `true` | ignore any `.mcp.json` the agent writes |
 | `maxTurns`, `maxBudgetUsd` | 60, remaining task budget | per-query ceilings inside the task budget |
-| `model` | `claude-sonnet-5-5` for intake and discovery, `claude-opus-5-5` otherwise | `BUILDER_MODEL_SMALL`, `BUILDER_MODEL_LARGE`, `BUILDER_MODEL_BY_PHASE` |
+| `model` | `claude-sonnet-5-5` for intake, discovery and plan turns, `claude-opus-5-5` for build, review, test, publish and debug | `BUILDER_MODEL_SMALL`, `BUILDER_MODEL_LARGE`, `BUILDER_SMALL_PHASES`, `BUILDER_MODEL_BY_PHASE` |
 | `includePartialMessages` | `true` | text deltas for the trace |
 | `env` | allow-list (`src/runner/childEnv.ts`) | only PATH, HOME, locale, CA vars, the proxy URL and token, a per-attempt `CLAUDE_CONFIG_DIR`, `TMPDIR` inside the workspace, `DISABLE_AUTOUPDATER` and retry and telemetry switches |
 | `sessionStore`, `sessionId`/`resume`, `loadTimeoutMs` | HTTP store, 15 s | transcripts live in the backend |
@@ -127,7 +131,17 @@ Each turn attempt stores a timeline (`src/trace.ts`): events with milliseconds f
 
 ## Lifecycle
 
-One sandbox per app, created from `ratio-private-app` and reconnected (which resumes a paused one) on the next turn; recreated if gone. It pauses after 30 minutes idle (`BUILDER_IDLE_PAUSE_MS`, defaults to `A2A_PAUSE_AFTER_MS`) and on the A2A pause event, which also pauses memory; the next answer resumes both. Cancel kills it.
+One sandbox per app, created from `ratio-private-app`. While a conversation is active the backend keeps the connected handle and does not pause, kill or reconnect between turns; it only extends the E2B timeout (`BUILDER_SANDBOX_TIMEOUT_MS`) in the background. It pauses after 30 minutes idle (`BUILDER_IDLE_PAUSE_MS`, defaults to `A2A_PAUSE_AFTER_MS`) and on the A2A pause event, which also pauses memory; the next answer resumes both. State lives in the `sandboxes` table, so a restarted backend reconnects (resuming a paused sandbox) instead of creating one; a sandbox that is gone is recreated. Cancel kills it. Each turn logs `sandbox_ready` (ms from turn start, `warm`, `resumed` or `created`, and `kit:cached|baked|present|uploaded`) and marks it in the trace.
+
+### Long-lived runner
+
+`src/runner/serve.ts` runs once per sandbox and keeps one Agent SDK `query()` open with streaming input; each turn is a new user message, so there is no new `claude` process and no session reload after the first turn. The backend writes each turn spec into the runner's inbox (`.turns/live/<runnerId>/`), the runner validates it, runs the turn with the same `runTurn` code (fence, watchdog, tool cap, budget, nudge, step frames) and reports `ready` when it can take the next one. Model changes go through `setModel`; the SDK's cumulative `total_cost_usd` is turned back into a per-turn figure.
+
+Tokens rotate per turn without restarting the child: the `claude` child is pointed at a local proxy inside the runner (`ANTHROPIC_BASE_URL=http://127.0.0.1:<port>/llm`, MCP at `/mcp`) and holds only a random per-process secret. The proxy forwards to the control plane and the backend with the current turn's LLM and MCP tokens, and answers 503 between turns. Session appends and the fence hook are delegated to the current turn the same way.
+
+The runner exits, and the next turn starts a fresh one that resumes the session from the store, when a turn fails or is aborted, when an interrupt does not settle within 3 s, when the remaining budget grows (a `continue` grant), when another runner takes over the sandbox, or after `BUILDER_RUNNER_IDLE_MS` (the idle pause). If the runner cannot start, the turn runs in a per-turn `runner.ts` process as before. `BUILDER_LIVE_RUNNER=0` turns it off.
+
+Security trade-off: the SDK cannot change the child's env or MCP headers mid-session, so instead of putting tokens in the child the runner injects them. The real per-turn tokens never enter the `claude` process or the agent's Bash children (an improvement on the per-turn mode, where the child env held the LLM token). What stays: the child process, its memory and its local secret live across turns, so a process the agent starts during one turn can keep running and use the proxy during a later turn of the same app, with that later turn's budget and scopes. The sandbox is per app, so this never crosses apps or merchants, and the proxy refuses everything between turns.
 
 ## Configuration
 
@@ -141,9 +155,14 @@ One sandbox per app, created from `ratio-private-app` and reconnected (which res
 | `E2B_API_KEY`, `BUILDER_TEMPLATE` | E2B, default template `ratio-private-app` |
 | `BUILDER_DB_PATH` | SQLite for sessions, attempts, traces, spend, frozen builds |
 | `BUILDER_KIT_DIR` | default `../builder-kit` |
+| `BUILDER_LIVE_RUNNER` | `0` uses one runner process per turn; default on |
+| `BUILDER_SMALL_PHASES` | phases on `BUILDER_MODEL_SMALL`, default `intake,discovery,plan_pending` (approval events always use the large model) |
+| `BUILDER_SANDBOX_TIMEOUT_MS` | E2B sandbox timeout, extended every turn, default 60 min |
 | `BUILDER_MEMORY_*` | see builder-memory |
 
-The template needs the runner: `npm run runner:pack` (writes `data/builder-runner.tgz`), then `npm run template:build:private`. The build installs the SDK with the `linux-x64` platform package into `/opt/builder-runner` and runs `claude --version` there, so an arch or libc mismatch fails the build.
+The template needs the runner and the kit: `npm run runner:pack` (writes `data/builder-runner.tgz`), `npm run kit:pack` (writes `data/builder-kit.tgz`), then `npm run template:build:private`. Rebuild after any kit change, or every new sandbox pays one kit upload.
+
+`node scripts/turn-timing.ts [--rtt=100] [--baked]` measures turn start to sandbox ready and runner ready for three turns on the local sandbox with the fake query; `--rtt` adds a delay to every sandbox call to stand in for E2B round trips. The build installs the SDK with the `linux-x64` platform package into `/opt/builder-runner` and runs `claude --version` there, so an arch or libc mismatch fails the build.
 
 ## Tests
 

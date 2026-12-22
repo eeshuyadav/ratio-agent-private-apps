@@ -134,7 +134,14 @@ test('one long-lived runner serves three turns without reloading the session, th
   let rec!: ReturnType<typeof recording>;
   const w = await world({ script: loop, bakedKit: true, sandboxes: (l) => (rec = recording(l)).provider });
   try {
-    const taskId = await turns(w, 3);
+    const counts: number[] = [];
+    let taskId = '';
+    for (let i = 0; i < 3; i++) {
+      const before = w.steps.length;
+      taskId = await turns(w, 1, taskId || undefined);
+      counts.push(w.steps.length - before);
+    }
+    assert.ok(counts.every((n) => n > 0), `live steps per turn: ${counts}`);
     assert.equal(rec.serves.length, 1);
     const live = w.traces.map((t) => detail(t, 'runner_live').split(' '));
     assert.deepEqual(live.map((l) => l[0]), ['started', 'reused', 'reused']);

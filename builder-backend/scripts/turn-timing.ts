@@ -28,7 +28,7 @@ const script = (c: FakeTurnContext): FakeScript => ({
   steps: [{ op: 'text', text: `turn ${c.turnId}` }, mem({ state: { phase: 'discovery' } }), emit({ ...QUESTION, questionId: `q-${c.turnId.replace(/[^a-z0-9-]/gi, '')}` })],
 });
 
-const w = await world({ script, sandboxes: (local) => slow(local as unknown as SandboxProvider) });
+const w = await world({ script, bakedKit: process.argv.includes('--baked'), sandboxes: (local) => slow(local as unknown as SandboxProvider) });
 const rows: { turn: number; sandboxReadyMs: number; runnerReadyMs: number; totalMs: number; sandboxCalls: number }[] = [];
 try {
   let taskId = '';
@@ -44,4 +44,4 @@ try {
 } finally {
   await w.close();
 }
-console.log(JSON.stringify({ rtt, rows }));
+console.log(JSON.stringify({ rtt, baked: process.argv.includes('--baked'), rows }));
