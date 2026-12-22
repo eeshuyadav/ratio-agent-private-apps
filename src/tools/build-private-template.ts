@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { defaultBuildLogger, Template } from 'e2b';
 import { cfg, paths } from '../config.ts';
@@ -7,6 +7,11 @@ if (!cfg.e2bApiKey) throw new Error('E2B_API_KEY is not set');
 if (!existsSync(paths.privateStarter)) throw new Error('private starter archive missing: run npm run starter:pack:private');
 const runnerArchive = join(cfg.dataDir, 'builder-runner.tgz');
 if (!existsSync(runnerArchive)) throw new Error('builder runner archive missing: run npm run runner:pack');
+const kitArchive = join(cfg.dataDir, 'builder-kit.tgz');
+const kitVersionFile = join(cfg.dataDir, 'builder-kit.version');
+if (!existsSync(kitArchive) || !existsSync(kitVersionFile)) throw new Error('builder kit archive missing: run npm run kit:pack');
+const kitVersion = readFileSync(kitVersionFile, 'utf8').trim();
+if (!/^[a-f0-9]{16}$/.test(kitVersion)) throw new Error('builder kit version file is malformed: run npm run kit:pack');
 
 const template = Template({ fileContextPath: cfg.dataDir })
   .fromNodeImage('24')
@@ -26,6 +31,15 @@ const template = Template({ fileContextPath: cfg.dataDir })
       'chown -R root:root /opt/builder-runner && chmod -R a+rX,go-w /opt/builder-runner',
     ],
     { user: 'root' },
+  )
+  .copy('builder-kit.tgz', '/tmp/builder-kit.tgz', { user: 'root' })
+  .runCmd(
+    [
+      'mkdir -p /opt/builder-kit && tar -xzf /tmp/builder-kit.tgz -C /opt/builder-kit && rm /tmp/builder-kit.tgz',
+      `test "$(cat /opt/builder-kit/${kitVersion}/kit.version)" = ${kitVersion}`,
+      'chown -R root:root /opt/builder-kit && chmod -R a+rX,go-w /opt/builder-kit',
+    ],
+    { user: 'root' },
   );
 
 const alias = process.env.SANDBOX_TEMPLATE_PRIVATE ?? 'ratio-private-app';
@@ -37,4 +51,4 @@ const info = await Template.build(template, {
   apiKey: cfg.e2bApiKey,
   onBuildLogs: defaultBuildLogger({ minLevel: 'info' }),
 } as never);
-console.log(JSON.stringify({ built: alias, templateId: (info as { templateId?: string }).templateId, seconds: Math.round((Date.now() - t) / 1000) }));
+console.log(JSON.stringify({ built: alias, kitVersion, templateId: (info as { templateId?: string }).templateId, seconds: Math.round((Date.now() - t) / 1000) }));

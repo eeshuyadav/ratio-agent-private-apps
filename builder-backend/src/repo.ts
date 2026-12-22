@@ -46,6 +46,7 @@ export interface SandboxRecord {
   readonly sandboxId: string;
   readonly state: 'running' | 'paused' | 'killed';
   readonly lastUsedAt: number;
+  readonly kitVersion?: string | null;
 }
 
 export interface Spend {
@@ -147,6 +148,8 @@ export class SqliteBuilderRepository implements BuilderRepository {
     this.db = new DatabaseSync(path);
     this.db.exec('PRAGMA journal_mode = WAL;');
     this.db.exec(SCHEMA);
+    const cols = this.db.prepare('PRAGMA table_info(sandboxes)').all() as Row[];
+    if (!cols.some((c) => c.name === 'kit_version')) this.db.exec('ALTER TABLE sandboxes ADD COLUMN kit_version TEXT');
   }
 
   private tx<T>(fn: () => T): T {
@@ -289,13 +292,13 @@ export class SqliteBuilderRepository implements BuilderRepository {
 
   async getSandbox(appId: string): Promise<SandboxRecord | null> {
     const r = this.db.prepare('SELECT * FROM sandboxes WHERE app_id = ?').get(appId) as Row | undefined;
-    return r ? { appId: r.app_id as string, sandboxId: r.sandbox_id as string, state: r.state as SandboxRecord['state'], lastUsedAt: Number(r.last_used_at) } : null;
+    return r ? { appId: r.app_id as string, sandboxId: r.sandbox_id as string, state: r.state as SandboxRecord['state'], lastUsedAt: Number(r.last_used_at), kitVersion: (r.kit_version as string | null) ?? null } : null;
   }
 
   async putSandbox(r: SandboxRecord): Promise<void> {
     this.db
-      .prepare('INSERT INTO sandboxes (app_id, sandbox_id, state, last_used_at) VALUES (?, ?, ?, ?) ON CONFLICT(app_id) DO UPDATE SET sandbox_id = excluded.sandbox_id, state = excluded.state, last_used_at = excluded.last_used_at')
-      .run(r.appId, r.sandboxId, r.state, r.lastUsedAt);
+      .prepare('INSERT INTO sandboxes (app_id, sandbox_id, state, last_used_at, kit_version) VALUES (?, ?, ?, ?, ?) ON CONFLICT(app_id) DO UPDATE SET sandbox_id = excluded.sandbox_id, state = excluded.state, last_used_at = excluded.last_used_at, kit_version = excluded.kit_version')
+      .run(r.appId, r.sandboxId, r.state, r.lastUsedAt, r.kitVersion ?? null);
   }
 
   close(): void {
