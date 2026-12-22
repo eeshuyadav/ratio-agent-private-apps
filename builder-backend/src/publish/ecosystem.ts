@@ -53,10 +53,10 @@ export interface DeveloperAuthChoice {
   readonly source: 'session-file' | 'service-account';
 }
 
-export async function developerAuth(sessionFile: string, fallbackBaseUrl: string = DEVELOPER_API.sandbox): Promise<DeveloperAuthChoice> {
-  if (existsSync(sessionFile)) {
-    const a = await sessionFileAuth(sessionFile);
-    return { auth: a, baseUrl: a.baseUrl, source: 'session-file' };
+export async function developerAuth(sessionFile: string, fallbackBaseUrl: string = DEVELOPER_API.sandbox, mode: string | undefined = process.env.BUILDER_DEV_AUTH): Promise<DeveloperAuthChoice> {
+  if (mode !== 'service-account' && existsSync(sessionFile)) {
+    const a = await sessionFileAuth(sessionFile).catch(() => null);
+    if (a) return { auth: a, baseUrl: a.baseUrl, source: 'session-file' };
   }
   return { auth: new ServiceAccountAuth({ baseUrl: fallbackBaseUrl, source: keychainSecretSource() }), baseUrl: fallbackBaseUrl, source: 'service-account' };
 }

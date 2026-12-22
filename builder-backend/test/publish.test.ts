@@ -153,6 +153,10 @@ test('publisher selection by BUILDER_PUBLISHER', async () => {
     assert.equal(a.source, 'session-file');
     assert.equal(a.baseUrl, 'https://portal.example.test/api/v1');
     assert.equal((await developerAuth(path.join(dir, 'missing.json'))).source, 'service-account');
+    assert.equal((await developerAuth(session, undefined, 'service-account')).source, 'service-account');
+    const expired = path.join(dir, 'expired.json');
+    writeFileSync(expired, JSON.stringify({ baseUrl: 'https://portal.example.test/api/v1', accessToken: 'tok-123', exp: 1 }));
+    assert.equal((await developerAuth(expired)).source, 'service-account');
     const both = await publisherFromEnv(repo, { BUILDER_PUBLISHER: 'local+ecosystem', RUNTIME_DIR: dir, PUBLIC_BASE_URL: 'https://gw.example.test', BUILDER_DEV_SESSION_FILE: session }, { control: new FakeRuntimeControl() });
     assert.ok(both instanceof LocalRuntimePublisher);
   } finally {
