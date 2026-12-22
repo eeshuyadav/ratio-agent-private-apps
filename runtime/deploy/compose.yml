@@ -47,6 +47,7 @@ services:
       STORAGE_DIR: /data/storage
       GATEWAY_INTERNAL_URL: http://gateway:4000
       RATIO_API_BASE_URL: ${RATIO_API_BASE_URL:-}
+      DEV_INSTALL_ROUTE: ${DEV_INSTALL_ROUTE:-0}
     volumes:
       - ${STACK_DIR}/secrets/platform-secrets.json:/secrets/platform-secrets.json:ro
       - ${STACK_DIR}/storage:/data/storage

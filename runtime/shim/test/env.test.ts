@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { envReads } from "../../scripts/env-check.ts";
-import { createCtx } from "../src/ctx.ts";
+import { createCtx, httpTransport } from "../src/ctx.ts";
 import { createHandler } from "../src/shim.ts";
 
 const FAKE = {
@@ -62,7 +62,7 @@ test("ctx sends only the ticket header to the platform", async () => {
     return new Response(JSON.stringify({ item: null }), { status: 200 });
   }) as typeof fetch;
   try {
-    const ctx = createCtx({ platformUrl: "http://platform", app: "demo", mid: "m1", requestId: "r1", ticket: "tkt" });
+    const ctx = createCtx({ transport: httpTransport("http://platform"), app: "demo", mid: "m1", requestId: "r1", ticket: "tkt" });
     await ctx.db.t.get("x");
     await ctx.fetch("https://example.com", { headers: { a: "b" } });
     for (const c of calls) {
