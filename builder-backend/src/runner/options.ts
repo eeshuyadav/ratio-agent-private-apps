@@ -1,7 +1,7 @@
 import type { Options, SessionStore } from '@anthropic-ai/claude-agent-sdk';
 import { buildChildEnv } from './childEnv.ts';
 import { makeFenceHook } from './fence.ts';
-import { BUILTIN_TOOLS, type DenyClass, DISALLOWED_TOOLS, MCP_SERVER_NAME, MCP_TOOLS, mcpToolId, SKILL_NAMES, type TurnSpec } from './protocol.ts';
+import { BUILTIN_TOOLS, type DenyClass, DISALLOWED_TOOLS, MCP_SERVER_NAME, MCP_TOOLS, mcpToolId, SKILL_NAMES, SKILL_TOOL_RULE, type TurnSpec } from './protocol.ts';
 
 export interface OptionDeps {
   readonly abort: AbortController;
@@ -14,12 +14,16 @@ export interface OptionDeps {
 export const BASE_TOOLS: readonly string[] = [...BUILTIN_TOOLS];
 export const ALLOWED_TOOLS: readonly string[] = [...BASE_TOOLS, ...MCP_TOOLS.map(mcpToolId)];
 
+export function systemAppendFor(spec: TurnSpec): string {
+  return spec.systemAppend.includes(SKILL_TOOL_RULE) ? spec.systemAppend : `${spec.systemAppend}\n${SKILL_TOOL_RULE}`;
+}
+
 export function buildOptions(spec: TurnSpec, deps: OptionDeps): Options {
   return {
     cwd: spec.cwd,
     abortController: deps.abort,
     settingSources: ['project'],
-    systemPrompt: { type: 'preset', preset: 'claude_code', append: spec.systemAppend, excludeDynamicSections: true },
+    systemPrompt: { type: 'preset', preset: 'claude_code', append: systemAppendFor(spec), excludeDynamicSections: true },
     skills: [...SKILL_NAMES],
     tools: [...BASE_TOOLS],
     allowedTools: [...ALLOWED_TOOLS],

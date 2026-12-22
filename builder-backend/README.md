@@ -40,7 +40,7 @@ Built by `src/runner/options.ts`:
 | `cwd` | `/home/user/app` | fixed path, so the SDK project key is stable across sandboxes |
 | `settingSources` | `['project']` | loads `CLAUDE.md` and `.claude/skills` from the workspace, never user settings |
 | `systemPrompt` | preset `claude_code`, `append: SYSTEM_APPEND`, `excludeDynamicSections: true` | Claude Code behaviour, stable cache prefix |
-| `skills` | the 9 kit skills | the listing the model sees |
+| `skills` | the 9 kit skills | the listing the model sees; `SYSTEM_APPEND` (`SKILL_TOOL_RULE`) and the user message tell the agent to run each phase by calling the Skill tool by name, never by reading `SKILL.md` |
 | `tools` | Read, Write, Edit, Glob, Grep, Bash, Skill, TodoWrite | base set; without `Skill` here the CLI lists the skills but offers no Skill tool, and the fence only allows the 9 kit skills |
 | `allowedTools` | the base set plus the 4 `mcp__builder__*` tools | everything else is denied in `dontAsk` |
 | `disallowedTools` | WebFetch, WebSearch, Task, Agent, NotebookEdit, KillShell, BashOutput, ExitPlanMode | removed from context |

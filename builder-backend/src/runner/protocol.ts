@@ -10,6 +10,8 @@ export const DISALLOWED_TOOLS = ['WebFetch', 'WebSearch', 'Task', 'Agent', 'Note
 
 export const SKILL_NAMES = ['intake', 'discovery', 'plan-writer', 'builder', 'reviewer', 'tester', 'publisher', 'change-request', 'debugger'] as const;
 
+export const SKILL_TOOL_RULE = `Skills are tools, not files to read. Run a phase by calling the Skill tool with the skill name, for example Skill with skill: "builder". The skills are: ${SKILL_NAMES.join(', ')}. Never open a SKILL.md with Read, Bash, Grep or Glob.`;
+
 export interface TurnSpec {
   readonly protocol: typeof RUNNER_PROTOCOL;
   readonly appId: string;

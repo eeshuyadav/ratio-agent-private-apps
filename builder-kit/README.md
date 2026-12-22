@@ -19,7 +19,9 @@ Research behind the choices: `docs/RESEARCH.md`.
 
 The harness copies `AGENTS.md` to the app root as `CLAUDE.md` content (or
 imports it), and `skills/*` to `.claude/skills/`. Claude Code loads skill
-names and descriptions at start and each body only when used. `protocol/` and
+names and descriptions at start and each body only when the agent calls the
+Skill tool with that name; the system prompt tells it to do that instead of
+reading `SKILL.md` files. `protocol/` and
 the repo's `contract/` folder (dependency-free) go with the kit, because
 `protocol/hash.ts` imports `contract/src/hash.ts`.
 

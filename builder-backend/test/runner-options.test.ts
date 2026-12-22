@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import type { SessionStore } from '@anthropic-ai/claude-agent-sdk';
 import { buildChildEnv } from '../src/runner/childEnv.ts';
 import { buildOptions } from '../src/runner/options.ts';
-import { SKILL_NAMES } from '../src/runner/protocol.ts';
+import { SKILL_NAMES, SKILL_TOOL_RULE } from '../src/runner/protocol.ts';
 import { runnerSpec } from './support/runnerSpec.ts';
 
 const store: SessionStore = { append: async () => undefined, load: async () => null };
@@ -27,7 +27,7 @@ test('options use dontAsk with an explicit allow list, never bypass', () => {
   assert.deepEqual(o.skills, [...SKILL_NAMES]);
   assert.equal(o.strictMcpConfig, true);
   assert.deepEqual(o.settingSources, ['project']);
-  assert.deepEqual(o.systemPrompt, { type: 'preset', preset: 'claude_code', append: 'You are the Ratio builder.', excludeDynamicSections: true });
+  assert.deepEqual(o.systemPrompt, { type: 'preset', preset: 'claude_code', append: `You are the Ratio builder.\n${SKILL_TOOL_RULE}`, excludeDynamicSections: true });
   assert.deepEqual(o.mcpServers, { builder: { type: 'http', url: 'http://127.0.0.1:9/builder/mcp', headers: { Authorization: 'Bearer mcp-token' } } });
   assert.equal(o.maxTurns, 40);
   assert.equal(o.maxBudgetUsd, 2);
@@ -59,3 +59,4 @@ test('a first turn starts a session with sessionId, a later turn resumes it', ()
   assert.equal(later.sessionId, undefined);
   assert.equal(later.sessionStore, store);
 });
+
