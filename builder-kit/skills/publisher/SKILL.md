@@ -14,11 +14,10 @@ description: Shows the merchant the publish card, and after a verified publish a
 3. Version: `1.0.0` for the first release; then semver from the change class
    (setting: none, small change: patch, new feature: minor, bigger risk:
    minor with a note). Always `MAJOR.MINOR.PATCH`.
-4. `versionHash = versionHash({planHash, version, manifestSha256,
-   bundleSha256})` (`protocol/hash.ts`). The backend freezes the workspace
+4. Do not compute `versionHash` yourself; put any placeholder. The backend freezes the workspace
    when you emit the card and replaces `versionHash` with the hash of that
    frozen copy, so do not change code after the card.
-5. Write `updates.json`: `state.work.release = {cardId, version, hash}` (a
+5. Call the `record_memory` tool with the updates: `state.work.release = {cardId, version, hash}` (a
    new `cardId` every time), `phase: "publish_pending"`.
 6. Write `publish_card`: `cardId`, `version`, `versionHash`, `goesLive` (the
    changes in shop language, at least one line) and `canAccess` (the store
@@ -46,7 +45,7 @@ sha256 on disk still matches the one in the hash.
 3. The backend calls `recordRelease` after a successful publish (CHANGELOG
    entry, `liveVersion` as the semver string, the release under
    `releases/<semver>/`, `phase: "live"`); put the one-line summary in
-   `updates.json` `changelog` for it.
+   the `record_memory` `changelog` for it.
 4. First publish of this app (`publishedVersion` is `null` in the turn
    input): write `install_ready` with `version` and `installUrl`, then
    `done`. Otherwise write `done` with `summary`, `changes` and `version`.

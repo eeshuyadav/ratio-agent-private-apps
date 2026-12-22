@@ -190,7 +190,11 @@ export function buildToolServer(turn: LiveTurn, scopes: readonly McpToolName[]):
         description: 'Emit the one message of this turn to the merchant (a builder message from protocol/messages.schema.json). Call it exactly once, last, then stop.',
         inputSchema: { message: z.record(z.string(), z.unknown()) },
       },
-      (args) => guard(turn, 'emit_message', async () => ok({ accepted: acceptMessage(turn, args.message).kind })),
+      (args) =>
+          guard(turn, 'emit_message', async () => {
+            const m = acceptMessage(turn, args.message);
+            return ok({ accepted: m.kind, ...(m.kind === 'plan_card' ? { planHash: m.planHash, cardId: m.cardId } : {}) });
+          }),
     );
   }
   if (has('record_memory')) {

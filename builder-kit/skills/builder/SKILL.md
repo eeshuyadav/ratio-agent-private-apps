@@ -31,7 +31,7 @@ On the approving turn set `phase: "building"`.
    until green, at most 3 tries per failure (`STATE.work.attempts.fix`).
 5. Mark the slice `done`. Last slice: deploy to the sandbox stack and install
    on the merchant's sandbox store, then set `phase: "reviewing"`.
-6. Write `updates.json`: `state.work.slices`, `state.work.attempts`,
+6. Call the `record_memory` tool with the updates: `state.work.slices`, `state.work.attempts`,
    `state.work.release.testsPassed: false` (any code change voids the last
    report), and the phase.
 

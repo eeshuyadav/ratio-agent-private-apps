@@ -30,11 +30,13 @@ description: Writes the plan card the merchant approves (what shoppers see, what
    + `onInstall`.
 5. Add decisions: every default you chose, every question you did not ask,
    every limit trade-off.
-6. Compute `planHash` with `node protocol/hash.ts plan <card.json>`. The A2A
-   server recomputes it and refuses a card whose hash does not match.
-7. Write `updates.json`: `plan`, `prd`, `decisions`, `state.phase:
-   "plan_pending"`, `state.work.plan = {cardId, hash}` (a new `cardId` every
-   time), `state.work.slices` (all `todo`).
+6. Do not compute `planHash` yourself. Send the card with `emit_message`; the
+   tool computes `planHash` from the card fields and returns `{planHash, cardId}`.
+7. Call the `record_memory` tool with the updates: `plan`, `prd`, `decisions`, `state.phase:
+   "plan_pending"`, `state.work.plan = {cardId, hash}` using the `planHash`
+   returned by `emit_message` (a new `cardId` every time), `state.work.slices`
+   (all `todo`). Never write PLAN.md, PRD.md, DECISIONS.md or anything under
+   `.builder/` with Write or Bash: those paths are read-only to you.
 8. On a rejected card or an edit request before approval: apply it, repeat
    from step 1. The hash changes; the old card is void.
 

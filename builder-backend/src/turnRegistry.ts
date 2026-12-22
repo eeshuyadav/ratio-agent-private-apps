@@ -1,5 +1,6 @@
 import { validateOutput } from '../../a2a/src/contract.ts';
 import type { BuilderOutput } from '../../contract/src/index.ts';
+import { planHash } from '../../contract/src/hash.ts';
 import { type StatePatch, validateStatePatch } from '../../builder-memory/src/schema.ts';
 import type { TurnUpdates } from '../../builder-memory/src/memory.ts';
 import type { McpToolName } from './runner/protocol.ts';
@@ -65,6 +66,10 @@ export function mergeUpdates(base: TurnUpdates, raw: unknown): TurnUpdates {
 
 export function acceptMessage(turn: LiveTurn, raw: unknown): BuilderOutput {
   if (turn.message) throw new Error('this turn already emitted its one message');
+  if (raw && typeof raw === 'object' && (raw as { kind?: unknown }).kind === 'plan_card') {
+    const card = raw as Record<string, unknown>;
+    card.planHash = planHash(card as never);
+  }
   const out = validateOutput(raw);
   if (out.kind === 'problem' && out.limit !== undefined) throw new Error('limit is set by the backend, not by the agent');
   turn.message = out;

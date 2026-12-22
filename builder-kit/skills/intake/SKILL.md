@@ -25,7 +25,7 @@ description: Restates a merchant's app request in one sentence, checks it agains
 4. Read `docs/runtime-status.md` for what the runtime does today.
 5. Pick the slug: lowercase `[a-z0-9-]`, 2 to 31 chars, from the restated
    problem (`repeat-buyer-discount`).
-6. Write `updates.json`: `state.work.mode: "new"`, `state.phase:
+6. Call the `record_memory` tool with the updates: `state.work.mode: "new"`, `state.phase:
    "discovery"` (fit, over_limit) or `"failed"` (refuse), one decision each
    for the restatement, the fit class, the scopes, the data runtime and the
    slug, and the first `conversationSummary`.

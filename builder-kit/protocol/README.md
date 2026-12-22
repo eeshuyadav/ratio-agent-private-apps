@@ -34,7 +34,7 @@ drift from `contract/`. Change `contract/` first, then copy.
 5. **Record memory updates** with the `mcp__builder__record_memory` tool as
    the memory layer's `TurnUpdates` (`state` patch, `decisions`, `plan`,
    `prd`, `conversationSummary`). Calls merge. Writing the same object to
-   `.builder/updates.json` is the fallback when the tool is not available.
+   Memory is written only through `record_memory`; `.builder/` is read-only to the agent.
    Never edit `.builder/STATE.json` in place: the backend applies the patch
    with `endTurn`, which validates it.
 6. **Emit exactly one message** from `messages.schema.json` with the
