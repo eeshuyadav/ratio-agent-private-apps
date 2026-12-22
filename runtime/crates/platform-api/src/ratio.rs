@@ -1,11 +1,15 @@
-use axum::Json;
+use std::time::Duration;
+
 use axum::extract::{Path, State};
+use axum::routing::{get, post};
+use axum::{Json, Router};
 use base64::Engine;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
 
 use crate::error::{ApiError, ApiResult};
+use crate::policy::{self, Capability};
 use crate::routes::{Caller, Internal};
 use crate::state::{AppState, Inner};
 
@@ -166,6 +170,7 @@ fn get_method() -> String {
 }
 
 pub async fn handle(State(state): State<AppState>, Caller(t): Caller, Json(b): Json<RatioBody>) -> ApiResult<Json<Value>> {
+    policy::require(&t, Capability::Ratio)?;
     let path_ok = b.path.starts_with("/api/v1/")
         && !b.path.contains("..")
         && !b.path.contains("/oauth/")
@@ -193,4 +198,50 @@ pub async fn handle(State(state): State<AppState>, Caller(t): Caller, Json(b): J
     let body: Value = serde_json::from_str(&text).unwrap_or(Value::String(text));
     tracing::info!(app = %t.app, mid = %t.mid, rid = %t.rid, path = %b.path, status, "ratio");
     Ok(Json(json!({ "status": status, "body": body })))
+}
+
+pub fn internal_router(state: AppState, dev_install: bool) -> Router {
+    let mut r = Router::new().route("/internal/installs/{app}/{mid}", get(installed));
+    if dev_install {
+        tracing::warn!("dev install route enabled");
+        r = r.route("/internal/dev/install", post(dev_install_handler));
+    }
+    r.layer(tower_http::timeout::TimeoutLayer::with_status_code(axum::http::StatusCode::GATEWAY_TIMEOUT, Duration::from_secs(5)))
+        .with_state(state)
+}
+
+pub async fn installed(State(state): State<AppState>, _: Internal, Path((app, mid)): Path<(String, String)>) -> ApiResult<Json<Value>> {
+    state.manifest(&app)?;
+    if !ratio_common::manifest::valid_mid(&mid) {
+        return Ok(Json(json!({ "installed": false })));
+    }
+    let row = sqlx::query("SELECT 1 AS one FROM oauth_tokens WHERE app = ? AND merchant_id = ? LIMIT 1")
+        .bind(&app)
+        .bind(&mid)
+        .fetch_optional(&state.platform_db)
+        .await?;
+    Ok(Json(json!({ "installed": row.is_some() })))
+}
+
+#[derive(Deserialize)]
+pub struct DevInstallBody {
+    app: String,
+    mid: String,
+}
+
+async fn dev_install_handler(State(state): State<AppState>, _: Internal, Json(b): Json<DevInstallBody>) -> ApiResult<Json<Value>> {
+    state.manifest(&b.app)?;
+    if !ratio_common::manifest::valid_mid(&b.mid) {
+        return Err(ApiError::BadRequest("invalid merchant id".into()));
+    }
+    let t = TokenResponse {
+        access_token: Some(format!("dev-{}", uuid::Uuid::new_v4())),
+        refresh_token: Some(String::new()),
+        expires_in: Some(10 * 365 * 24 * 3600),
+        merchant_id: Some(b.mid.clone()),
+        error: None,
+    };
+    store_tokens(&state, &b.app, &b.mid, &t).await?;
+    tracing::info!(app = %b.app, mid = %b.mid, "dev install");
+    Ok(Json(json!({ "mid": b.mid, "installed": true })))
 }

@@ -2,7 +2,7 @@
 
 Phase P1 of the Lambda design on the Miro board (frames 10 to 18). Every merchant app is a set of handlers
 plus a manifest. It runs on its own, holds no secrets, and reaches the platform only through `ctx` with a
-30 second ticket that names one app and one merchant.
+30 second ticket that names one app, one merchant and the kind of call (see Ticket kinds).
 
 | Part | Language | Path | Job |
 |---|---|---|---|
@@ -71,10 +71,84 @@ read another merchant's rows.
 | Route | Auth | Behaviour |
 |---|---|---|
 | `POST /{app}/api/{route}` | Dashboard session (HS256 stand-in) | Sync invoke, 429 over the app's concurrency or rate |
-| `GET or POST /{app}/public/{route}?mid=` | None | Sync invoke, `Cache-Control: public, max-age=30` |
+| `GET or POST /{app}/public/{route}?mid=` | None | Only for merchants that installed the app (404 otherwise, same body as an unknown merchant). Sync invoke with a `public` ticket, `Cache-Control: public, max-age=30` |
 | `POST /{app}/webhook` | `x-ratio-hmac-sha256` with the app's client secret | Dedupe by event id, 200 at once, async run with 3 attempts, then the dead-letter file |
 | `GET /{app}/oauth/callback?code=` | Ratio redirect | Platform API exchanges the code, then `onInstall` |
 | `POST /internal/jobs`, `POST /internal/cron` | Internal key | Jobs from `ctx.queue`, cron for every installed merchant |
+
+Platform API internal routes (internal key): `POST /internal/oauth/exchange`, `GET /internal/installs/{app}` (all
+installed merchants, for cron), `GET /internal/installs/{app}/{mid}` (one merchant, `{"installed": bool}`), and
+`POST /internal/dev/install` with `{app, mid}`, which records a placeholder install. The dev route exists only when
+the Platform API starts with `DEV_INSTALL_ROUTE=1` (set by `dev-up.sh`); never set it in a deployed environment.
+The gateway caches each per-merchant answer for `INSTALL_CACHE_SECS` (default 30 s, at most 10 s for "not
+installed"). A completed OAuth install marks the merchant installed in the cache at once. If the Platform API
+cannot answer, the public route returns 503 and nothing is cached.
+
+## Ticket kinds
+
+Every ticket carries `kind`, set by the gateway from the route that minted it. Tickets without `kind` (or with an
+unknown one) fail verification, and the 60 s lifetime cap applies to every kind.
+
+| Kind | Minted for | Data reads (`get`, `list`, `query`) | Data writes (`put`, `delete`, `increment`, anything else) | `storefront.publishConfig` | `ctx.queue` | `ctx.ratio` | `ctx.fetch` |
+|---|---|---|---|---|---|---|---|
+| `admin` | `/{app}/api/*` with a dashboard session | yes | yes | yes | yes | yes | yes |
+| `webhook`, `job`, `cron`, `install` | signed webhooks, queued jobs, cron, `onInstall` | yes | yes | yes | yes | yes | yes |
+| `public` | `/{app}/public/*`, no caller auth | yes | no (403) | no (403) | no (403) | no (403) | no (403) |
+
+The checks live in `crates/platform-api/src/policy.rs`. Any db operation that is not a known read counts as a write,
+so a new write operation is denied to public tickets by default.
+
+`ctx.fetch` is denied to public tickets. A public route can be called by anyone on the internet who knows an
+installed merchant id, so allowing fetch would let anonymous traffic drive outbound requests (including POSTs) to
+the app's allowlisted hosts from our IPs, spending the app's quota at those hosts and turning the Platform API into
+a relay. Public handlers should serve data the admin, webhook or job paths already stored.
+
+## Environment visible to app code
+
+On real Lambda the runtime puts `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` (the execution
+role's credentials), `AWS_REGION`, `AWS_LAMBDA_FUNCTION_NAME` and similar variables into the process environment,
+and app code can read them. The local runner passes only `PLATFORM_URL` and `NODE_ENV`, so this does not show up in
+local walls. What limits the damage:
+
+- The shim never copies environment values or credentials into `ctx` (`shim/test/env.test.ts` checks the keys of
+  `ctx`, every string reachable from it, and the headers it sends).
+- `scripts/bundle.ts` rejects app code (and bundled dependencies) that reads `process.env` other than
+  `process.env.NODE_ENV`, computed access on `process`, destructuring `env` from `process`, or reaching `process`
+  through `globalThis`. This is a static check and can be dodged by obfuscated code, so it is a review aid, not a wall.
+- The execution role can do almost nothing (next section): with the credentials, app code can write to its own log
+  group and nothing else.
+
+## Lambda execution role
+
+Each function gets its own role with one inline policy (`executionPolicy` in `infra/stack.ts`) instead of
+`AWSLambdaVPCAccessExecutionRole`:
+
+1. Allow `logs:CreateLogStream` and `logs:PutLogEvents` on the function's own log group only. The log group is
+   created by the stack, so `logs:CreateLogGroup` is not needed.
+2. Allow the EC2 network interface actions Lambda needs to attach the function to the VPC (`ec2:CreateNetworkInterface`,
+   `ec2:DescribeNetworkInterfaces`, `ec2:DescribeSubnets`, `ec2:DeleteNetworkInterface`, `ec2:AssignPrivateIpAddresses`,
+   `ec2:UnassignPrivateIpAddresses`, on `*` as the docs require). Source: "Required IAM permissions" in
+   https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html#configuration-vpc-permissions and the
+   managed policy reference https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AWSLambdaVPCAccessExecutionRole.html
+3. Deny the same actions plus `ec2:DetachNetworkInterface` when `lambda:SourceFunctionArn` matches the function.
+   The key is only present on calls made by function code with the role's credentials, so Lambda's own ENI
+   management keeps working while app code cannot touch network interfaces. Source: "Security best practices" in
+   https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html#configuration-vpc-best-practice-security
+   (the docs use `ArnEquals` on the unqualified ARN; the stack uses `ArnLike` on the unqualified and `:*` qualified
+   ARNs so a version or alias ARN is covered too).
+4. Deny everything outside the actions above (`NotAction`), so a policy attached to the role later cannot widen
+   what app code can do.
+
+## Rate limits and webhook dedupe across gateway replicas
+
+The per-app and per-merchant rate limit and the webhook event-id dedupe sit behind two traits in
+`crates/gateway/src/limits.rs` (`RateStore`, `SeenStore`). Without `REDIS_URL` the gateway uses the in-memory
+versions (token bucket, map with a 24 h ttl), which are correct for one process only. With `REDIS_URL` set (key
+prefix `REDIS_PREFIX`, default `gw:`) both use Redis: a one second fixed window counter with limit `2 x rps`, and
+`SET NX EX` for dedupe, so every replica shares them. On a Redis error the gateway allows the call and processes the
+webhook (handlers must already be idempotent because delivery is at least once). The concurrency cap stays per
+process; on Lambda reserved concurrency is the cross-replica cap. Run the Redis test with
+`TEST_REDIS_URL=redis://127.0.0.1:6379 cargo test -p gateway redis`.
 
 ## Differences from the board, and what is not done
 

@@ -3,6 +3,7 @@ mod db;
 mod devsecrets;
 mod error;
 mod fetch;
+mod policy;
 mod provision;
 mod ratio;
 mod routes;
@@ -37,7 +38,8 @@ async fn main() -> anyhow::Result<()> {
     let addr: SocketAddr = env("PLATFORM_ADDR", "127.0.0.1:4100").parse()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(%addr, "platform api listening");
-    axum::serve(listener, routes::router(state)).await?;
+    let app = routes::router(state.clone()).merge(ratio::internal_router(state, env("DEV_INSTALL_ROUTE", "") == "1"));
+    axum::serve(listener, app).await?;
     Ok(())
 }
 

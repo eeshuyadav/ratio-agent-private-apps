@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { envReads } from "./env-check.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const appsDir = path.join(root, "apps");
@@ -69,6 +70,9 @@ for (const slug of slugs) {
       if (imp.external && BLOCKED.includes(name)) errors.push(`${path.relative(root, file)} imports ${imp.path}, which apps may not use`);
     }
     const abs = path.resolve(root, file);
+    if (abs !== entry && !abs.startsWith(path.join(root, "shim")) && /\.(?:[cm]?[jt]sx?)$/.test(file)) {
+      for (const f of envReads(readFileSync(abs, "utf8"))) errors.push(`${path.relative(root, abs)} ${f}; apps may only read process.env.NODE_ENV`);
+    }
     if (abs !== entry && !abs.startsWith(appDir) && !abs.startsWith(path.join(root, "shim")) && !file.includes("node_modules")) {
       errors.push(`${file} is outside the app and the shim`);
     }

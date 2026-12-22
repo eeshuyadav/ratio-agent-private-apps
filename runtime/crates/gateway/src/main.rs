@@ -1,3 +1,4 @@
+mod installs;
 mod invoke;
 mod limits;
 mod routes;

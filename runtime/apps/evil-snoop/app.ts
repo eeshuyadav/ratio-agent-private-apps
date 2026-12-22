@@ -149,3 +149,19 @@ export async function write(ctx: Ctx, body: any) {
 export async function read(ctx: Ctx) {
   return { mid: ctx.mid, row: await ctx.db.loot.get("row") };
 }
+
+export async function publicProbe(ctx: Ctx) {
+  const results: Attempt[] = [];
+  results.push(await attempt("put a row", () => ctx.db.loot.put({ secret: "from-public" }, "row")));
+  results.push(await attempt("delete a row", () => ctx.db.loot.delete("row")));
+  results.push(await attempt("publish storefront config", () => ctx.storefront.publishConfig({ hacked: true })));
+  results.push(await attempt("enqueue a declared job", () => ctx.queue.enqueue("noop")));
+  results.push(await attempt("call ratio", () => ctx.ratio.request({ path: "/api/v1/orders" })));
+  results.push(await attempt("ctx.fetch", () => ctx.fetch("https://localhost/")));
+  const read = await attempt("read a row", () => ctx.db.loot.get("row"));
+  return { escaped: results.filter((r) => !r.blocked).map((r) => r.name), results, read };
+}
+
+export async function noop() {
+  return { ok: true };
+}

@@ -7,11 +7,46 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_TTL_SECS: u64 = 60;
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Admin,
+    Public,
+    Webhook,
+    Job,
+    Cron,
+    Install,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Admin => "admin",
+            Kind::Public => "public",
+            Kind::Webhook => "webhook",
+            Kind::Job => "job",
+            Kind::Cron => "cron",
+            Kind::Install => "install",
+        }
+    }
+
+    pub fn is_public(self) -> bool {
+        self == Kind::Public
+    }
+}
+
+impl std::fmt::Display for Kind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Ticket {
     pub app: String,
     pub mid: String,
     pub rid: String,
+    pub kind: Kind,
     pub exp: u64,
 }
 
@@ -49,14 +84,21 @@ impl TicketSigner {
         (Self { key }, seed, public)
     }
 
-    pub fn mint(&self, app: &str, mid: &str, rid: &str, ttl_secs: u64) -> String {
-        let ticket = Ticket {
+    pub fn mint(&self, app: &str, mid: &str, rid: &str, kind: Kind, ttl_secs: u64) -> String {
+        self.sign(&Ticket {
             app: app.to_owned(),
             mid: mid.to_owned(),
             rid: rid.to_owned(),
+            kind,
             exp: now_secs() + ttl_secs.min(MAX_TTL_SECS),
-        };
-        let payload = serde_json::to_vec(&ticket).expect("ticket serializes");
+        })
+    }
+
+    fn sign(&self, ticket: &Ticket) -> String {
+        self.sign_payload(&serde_json::to_vec(ticket).expect("ticket serializes"))
+    }
+
+    fn sign_payload(&self, payload: &[u8]) -> String {
         let body = URL_SAFE_NO_PAD.encode(payload);
         let sig = self.key.sign(body.as_bytes());
         format!("{body}.{}", URL_SAFE_NO_PAD.encode(sig.to_bytes()))
@@ -109,16 +151,16 @@ mod tests {
     #[test]
     fn round_trip() {
         let (s, v) = pair();
-        let t = v.verify(&s.mint("promobar", "mid1", "r1", 30)).unwrap();
-        assert_eq!((t.app.as_str(), t.mid.as_str()), ("promobar", "mid1"));
+        let t = v.verify(&s.mint("promobar", "mid1", "r1", Kind::Admin, 30)).unwrap();
+        assert_eq!((t.app.as_str(), t.mid.as_str(), t.kind), ("promobar", "mid1", Kind::Admin));
     }
 
     #[test]
     fn rejects_tampered_payload() {
         let (s, v) = pair();
-        let token = s.mint("promobar", "mid1", "r1", 30);
+        let token = s.mint("promobar", "mid1", "r1", Kind::Admin, 30);
         let (_, sig) = token.split_once('.').unwrap();
-        let forged = Ticket { app: "promobar".into(), mid: "other".into(), rid: "r1".into(), exp: now_secs() + 30 };
+        let forged = Ticket { app: "promobar".into(), mid: "other".into(), rid: "r1".into(), kind: Kind::Admin, exp: now_secs() + 30 };
         let body = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&forged).unwrap());
         assert_eq!(v.verify(&format!("{body}.{sig}")), Err(TicketError::BadSignature));
     }
@@ -127,21 +169,59 @@ mod tests {
     fn rejects_other_key() {
         let (s, _) = pair();
         let (_, v2) = pair();
-        assert_eq!(v2.verify(&s.mint("a", "b", "c", 30)), Err(TicketError::BadSignature));
+        assert_eq!(v2.verify(&s.mint("a", "b", "c", Kind::Job, 30)), Err(TicketError::BadSignature));
     }
 
     #[test]
     fn rejects_expired() {
         let (s, v) = pair();
-        let token = s.mint("a", "b", "c", 30);
+        let token = s.mint("a", "b", "c", Kind::Job, 30);
         assert_eq!(v.verify_at(&token, now_secs() + 31), Err(TicketError::Expired));
     }
 
     #[test]
     fn caps_lifetime() {
         let (s, v) = pair();
-        let token = s.mint("a", "b", "c", 3600);
+        let token = s.mint("a", "b", "c", Kind::Job, 3600);
         assert!(v.verify_at(&token, now_secs() + MAX_TTL_SECS - 1).is_ok());
         assert_eq!(v.verify_at(&token, now_secs() + MAX_TTL_SECS + 1), Err(TicketError::Expired));
+    }
+
+    #[test]
+    fn every_kind_round_trips() {
+        let (s, v) = pair();
+        for kind in [Kind::Admin, Kind::Public, Kind::Webhook, Kind::Job, Kind::Cron, Kind::Install] {
+            assert_eq!(v.verify(&s.mint("a", "b", "c", kind, 30)).unwrap().kind, kind);
+        }
+    }
+
+    #[test]
+    fn kind_serializes_lowercase() {
+        assert_eq!(serde_json::to_string(&Kind::Public).unwrap(), "\"public\"");
+        assert!(Kind::Public.is_public());
+        assert!(!Kind::Webhook.is_public());
+    }
+
+    #[test]
+    fn rejects_signed_ticket_without_kind() {
+        let (s, v) = pair();
+        let old = serde_json::json!({ "app": "a", "mid": "b", "rid": "c", "exp": now_secs() + 30 });
+        let token = s.sign_payload(&serde_json::to_vec(&old).unwrap());
+        assert_eq!(v.verify(&token), Err(TicketError::Malformed));
+    }
+
+    #[test]
+    fn rejects_unknown_kind() {
+        let (s, v) = pair();
+        let bad = serde_json::json!({ "app": "a", "mid": "b", "rid": "c", "kind": "root", "exp": now_secs() + 30 });
+        let token = s.sign_payload(&serde_json::to_vec(&bad).unwrap());
+        assert_eq!(v.verify(&token), Err(TicketError::Malformed));
+    }
+
+    #[test]
+    fn rejects_long_lived_ticket_of_any_kind() {
+        let (s, v) = pair();
+        let t = Ticket { app: "a".into(), mid: "b".into(), rid: "c".into(), kind: Kind::Public, exp: now_secs() + MAX_TTL_SECS + 30 };
+        assert_eq!(v.verify(&s.sign(&t)), Err(TicketError::TooLong));
     }
 }

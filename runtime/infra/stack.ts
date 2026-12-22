@@ -29,6 +29,46 @@ export function loadManifests(runtimeDir: string): Manifest[] {
     .map((d) => JSON.parse(readFileSync(path.join(appsDir, d, "manifest.json"), "utf8")) as Manifest);
 }
 
+export const LOG_ACTIONS = ["logs:CreateLogStream", "logs:PutLogEvents"];
+export const VPC_ENI_ACTIONS = [
+  "ec2:CreateNetworkInterface",
+  "ec2:DescribeNetworkInterfaces",
+  "ec2:DescribeSubnets",
+  "ec2:DeleteNetworkInterface",
+  "ec2:AssignPrivateIpAddresses",
+  "ec2:UnassignPrivateIpAddresses",
+];
+
+export function executionPolicy(logGroup: logs.ILogGroup, functionArn: string): iam.PolicyDocument {
+  return new iam.PolicyDocument({
+    statements: [
+      new iam.PolicyStatement({
+        sid: "OwnLogGroupOnly",
+        actions: LOG_ACTIONS,
+        resources: [logGroup.logGroupArn],
+      }),
+      new iam.PolicyStatement({
+        sid: "LambdaManagedVpcEnis",
+        actions: VPC_ENI_ACTIONS,
+        resources: ["*"],
+      }),
+      new iam.PolicyStatement({
+        sid: "DenyEniCallsFromFunctionCode",
+        effect: iam.Effect.DENY,
+        actions: [...VPC_ENI_ACTIONS, "ec2:DetachNetworkInterface"],
+        resources: ["*"],
+        conditions: { ArnLike: { "lambda:SourceFunctionArn": [functionArn, `${functionArn}:*`] } },
+      }),
+      new iam.PolicyStatement({
+        sid: "DenyEverythingElse",
+        effect: iam.Effect.DENY,
+        notActions: [...LOG_ACTIONS, ...VPC_ENI_ACTIONS],
+        resources: ["*"],
+      }),
+    ],
+  });
+}
+
 export class AppsStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: AppsStackProps) {
     super(scope, id, props);
@@ -97,18 +137,20 @@ export class AppsStack extends cdk.Stack {
 
     for (const m of loadManifests(props.runtimeDir)) {
       const id = m.slug.replace(/(^|-)([a-z])/g, (_x, _d, c: string) => c.toUpperCase());
-      const role = new iam.Role(this, `${id}Role`, {
-        assumedBy: new iam.ServicePrincipal("lambda.amazonaws.com"),
-        description: `ratio-app-${m.slug}: logs and VPC network interfaces only`,
-        managedPolicies: [iam.ManagedPolicy.fromAwsManagedPolicyName("service-role/AWSLambdaVPCAccessExecutionRole")],
-      });
+      const functionName = `ratio-app-${m.slug}`;
       const logGroup = new logs.LogGroup(this, `${id}Logs`, {
-        logGroupName: `/aws/lambda/ratio-app-${m.slug}`,
+        logGroupName: `/aws/lambda/${functionName}`,
         retention: logs.RetentionDays.TWO_WEEKS,
         removalPolicy: cdk.RemovalPolicy.RETAIN,
       });
+      const functionArn = `arn:${this.partition}:lambda:${this.region}:${this.account}:function:${functionName}`;
+      const role = new iam.Role(this, `${id}Role`, {
+        assumedBy: new iam.ServicePrincipal("lambda.amazonaws.com"),
+        description: `${functionName}: own log group and Lambda-managed VPC network interfaces only`,
+        inlinePolicies: { [`${functionName}-runtime`]: executionPolicy(logGroup, functionArn) },
+      });
       const fn = new lambda.Function(this, `${id}Fn`, {
-        functionName: `ratio-app-${m.slug}`,
+        functionName,
         runtime: lambda.Runtime.NODEJS_22_X,
         architecture: lambda.Architecture.ARM_64,
         handler: "index.handler",

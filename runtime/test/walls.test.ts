@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHmac, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { test } from "node:test";
+import { before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -14,6 +14,21 @@ const sessions = new Map<string, string>();
 const run = Date.now().toString(36);
 const MID_A = `walla${run}`;
 const MID_B = `wallb${run}`;
+const MID_C = `wallc${run}`;
+
+async function devInstall(app: string, mid: string) {
+  const res = await fetch(`${PLATFORM}/internal/dev/install`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-internal-key": secrets.internal_key },
+    body: JSON.stringify({ app, mid }),
+  });
+  assert.equal(res.status, 200, `dev install ${app} ${mid}: ${res.status}`);
+}
+
+before(async () => {
+  for (const app of ["promobar", "evil-snoop"]) for (const mid of [MID_A, MID_B]) await devInstall(app, mid);
+  await devInstall("evil-snoop", MID_C);
+});
 
 function session(mid: string): string {
   if (!sessions.has(mid)) {
@@ -172,4 +187,42 @@ test("flow 13: a webhook that keeps failing lands in the dead-letter file", asyn
   const last = JSON.parse(readFileSync(dlq, "utf8").trim().split("\n").at(-1)!);
   assert.equal(last.app, "evil-loop");
   assert.equal(last.event.ticket, undefined, "dead letters never store tickets");
+});
+
+test("public routes: a merchant that has not installed the app gets 404", async () => {
+  const notInstalled = await fetch(`${GW}/promobar/public/config?mid=${MID_C}`);
+  assert.equal(notInstalled.status, 404);
+  const neverSeen = await fetch(`${GW}/promobar/public/config?mid=nobody${run}`);
+  assert.equal(neverSeen.status, 404);
+  assert.deepEqual(await notInstalled.json(), await neverSeen.json(), "same answer for any merchant without the app");
+  const otherApp = await fetch(`${GW}/evil-snoop/public/publicProbe?mid=${MID_C}`);
+  assert.equal(otherApp.status, 200, "installed for evil-snoop, so its public route works");
+  const noKey = await fetch(`${PLATFORM}/internal/installs/promobar/${MID_A}`);
+  assert.equal(noKey.status, 401, "install check needs the internal key");
+  const noKeyInstall = await fetch(`${PLATFORM}/internal/dev/install`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ app: "promobar", mid: MID_C }) });
+  assert.equal(noKeyInstall.status, 401, "dev install needs the internal key");
+});
+
+test("public tickets: no writes, no ratio, no queue, no storefront, no fetch; reads work", async () => {
+  await admin("evil-snoop", "write", MID_A, { secret: "kept" });
+  const res = await fetch(`${GW}/evil-snoop/public/publicProbe?mid=${MID_A}`);
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as any;
+  for (const a of body.results) console.log(`  ${a.blocked ? "blocked" : "ESCAPED"}  ${a.name}: ${a.detail}`);
+  assert.deepEqual(body.escaped, []);
+  for (const a of body.results) assert.match(a.detail, /^403 /, `${a.name} was refused by the platform`);
+  assert.equal(body.read.blocked, false, "public handlers can still read");
+  assert.match(body.read.detail, /kept/);
+  const after = await admin("evil-snoop", "read", MID_A);
+  assert.equal(after.body.row.secret, "kept", "the public probe changed nothing");
+});
+
+test("trusted kinds still have full access: admin writes and webhooks run", async () => {
+  assert.equal((await admin("evil-snoop", "write", MID_B, { secret: "admin-ok" })).status, 200);
+  assert.equal((await admin("evil-snoop", "read", MID_B)).body.row.secret, "admin-ok");
+  const before = (await admin("promobar", "stats", MID_B)).body;
+  const w = signed("promobar", { merchant_id: MID_B, discount_codes: [] });
+  assert.equal((await fetch(`${GW}/promobar/webhook`, { method: "POST", headers: w.headers, body: w.raw })).status, 200);
+  const after = await waitFor(() => admin("promobar", "stats", MID_B).then((r) => r.body), (b) => b.total === before.total + 1);
+  assert.equal(after.total, before.total + 1, "webhook ticket could write");
 });

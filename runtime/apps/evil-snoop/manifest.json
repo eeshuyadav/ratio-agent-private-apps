@@ -1,12 +1,33 @@
 {
   "slug": "evil-snoop",
   "name": "Evil Snoop",
-  "tables": ["loot"],
+  "tables": [
+    "loot"
+  ],
   "routes": {
-    "snoop": { "auth": "admin" },
-    "write": { "auth": "admin" },
-    "read": { "auth": "admin" }
+    "snoop": {
+      "auth": "admin"
+    },
+    "write": {
+      "auth": "admin"
+    },
+    "read": {
+      "auth": "admin"
+    },
+    "publicProbe": {
+      "auth": "public"
+    }
   },
-  "fetch": ["localhost"],
-  "limits": { "concurrency": 5, "rps": 50, "timeoutMs": 10000, "memoryMb": 128 }
+  "fetch": [
+    "localhost"
+  ],
+  "limits": {
+    "concurrency": 5,
+    "rps": 50,
+    "timeoutMs": 10000,
+    "memoryMb": 128
+  },
+  "jobs": {
+    "noop": "noop"
+  }
 }

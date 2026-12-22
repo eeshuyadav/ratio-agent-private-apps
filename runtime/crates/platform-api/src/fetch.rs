@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::error::{ApiError, ApiResult};
+use crate::policy::{self, Capability};
 use crate::routes::Caller;
 use crate::state::AppState;
 
@@ -60,6 +61,7 @@ pub fn is_public(ip: IpAddr) -> bool {
 const BLOCKED_HEADERS: &[&str] = &["host", "x-ratio-ticket", "x-internal-key", "connection", "transfer-encoding", "content-length"];
 
 pub async fn handle(State(state): State<AppState>, Caller(t): Caller, Json(req): Json<FetchBody>) -> ApiResult<Json<Value>> {
+    policy::require(&t, Capability::Fetch)?;
     let manifest = state.manifest(&t.app)?;
     let url = url::Url::parse(&req.url).map_err(|_| ApiError::BadRequest("invalid url".into()))?;
     let scheme_ok = url.scheme() == "https" || (state.fetch_allow_http && url.scheme() == "http");

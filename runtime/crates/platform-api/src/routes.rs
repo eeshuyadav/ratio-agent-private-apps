@@ -13,6 +13,7 @@ use tower_http::timeout::TimeoutLayer;
 
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
+use crate::policy::{self, Capability};
 use crate::{db, fetch, ratio};
 
 pub struct Caller(pub Ticket);
@@ -71,6 +72,7 @@ async fn db_op(
     Path((table, op)): Path<(String, String)>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
+    policy::require(&t, policy::db_capability(&op))?;
     let manifest = state.manifest(&t.app)?;
     if !manifest.tables.iter().any(|x| x == &table) {
         tracing::warn!(app = %t.app, mid = %t.mid, %table, "table not in manifest");
@@ -98,6 +100,7 @@ async fn publish_config(
     Caller(t): Caller,
     Json(body): Json<ConfigBody>,
 ) -> ApiResult<Json<Value>> {
+    policy::require(&t, Capability::Storefront)?;
     let bytes = serde_json::to_vec(&body.config).map_err(|e| ApiError::BadRequest(e.to_string()))?;
     if bytes.len() > 64 * 1024 {
         return Err(ApiError::BadRequest("config above 64 KB".into()));
@@ -126,6 +129,7 @@ async fn enqueue(
     Caller(t): Caller,
     Json(body): Json<EnqueueBody>,
 ) -> ApiResult<Json<Value>> {
+    policy::require(&t, Capability::Queue)?;
     let manifest = state.manifest(&t.app)?;
     if !manifest.jobs.contains_key(&body.job) {
         return Err(ApiError::Forbidden(format!("job {} is not declared by {}", body.job, t.app)));

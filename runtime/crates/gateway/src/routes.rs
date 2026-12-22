@@ -9,7 +9,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use hmac::{Hmac, Mac};
 use ratio_common::manifest::{Auth, Manifest, valid_mid};
-use ratio_common::ticket::{MAX_TTL_SECS, now_secs};
+use ratio_common::ticket::{Kind, MAX_TTL_SECS, now_secs};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -18,6 +18,7 @@ use axum::http::{HeaderValue, Method};
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::limit::RequestBodyLimitLayer;
 
+use crate::installs::Lookup;
 use crate::invoke::InvokeError;
 use crate::session;
 use crate::state::AppState;
@@ -78,8 +79,8 @@ fn manifest<'a>(state: &'a AppState, app: &str) -> Result<&'a Manifest, Response
     state.registry.get(app).ok_or_else(|| err(StatusCode::NOT_FOUND, "unknown_app", format!("no app {app}")))
 }
 
-fn rate_ok(state: &AppState, m: &Manifest, mid: &str) -> bool {
-    state.limiter.allow(&format!("{}|{mid}", m.slug), (m.limits.rps / 4).max(2)) && state.limiter.allow(&m.slug, m.limits.rps)
+async fn rate_ok(state: &AppState, m: &Manifest, mid: &str) -> bool {
+    state.limiter.allow(&format!("{}|{mid}", m.slug), (m.limits.rps / 4).max(2)).await && state.limiter.allow(&m.slug, m.limits.rps).await
 }
 
 fn timeout(m: &Manifest) -> Duration {
@@ -90,13 +91,13 @@ fn event(kind: &str, m: &Manifest, handler: &str, name: &str, mid: &str, rid: &s
     json!({ "kind": kind, "app": m.slug, "handler": handler, "name": name, "mid": mid, "rid": rid, "body": body, "query": query })
 }
 
-async fn run_sync(state: &AppState, m: &Manifest, mid: &str, mut ev: Value) -> Response {
+async fn run_sync(state: &AppState, m: &Manifest, mid: &str, kind: Kind, mut ev: Value) -> Response {
     let Some(_slot) = state.limiter.try_slot(&m.slug, m.limits.concurrency) else {
         tracing::warn!(app = %m.slug, %mid, "concurrency cap reached");
         return err(StatusCode::TOO_MANY_REQUESTS, "busy", "too many parallel calls for this app");
     };
     let r = ev["rid"].as_str().unwrap_or_default().to_owned();
-    ev["ticket"] = Value::String(state.signer.mint(&m.slug, mid, &r, TICKET_TTL));
+    ev["ticket"] = Value::String(state.signer.mint(&m.slug, mid, &r, kind, TICKET_TTL));
     let started = std::time::Instant::now();
     let out = state.invoker.call(&m.slug, &ev, timeout(m)).await;
     let ms = started.elapsed().as_millis() as u64;
@@ -116,7 +117,7 @@ async fn run_sync(state: &AppState, m: &Manifest, mid: &str, mut ev: Value) -> R
     }
 }
 
-fn run_async(state: &AppState, m: &Manifest, mid: &str, ev: Value) {
+fn run_async(state: &AppState, m: &Manifest, mid: &str, kind: Kind, ev: Value) {
     let st = state.clone();
     let app = m.slug.clone();
     let mid = mid.to_owned();
@@ -127,7 +128,7 @@ fn run_async(state: &AppState, m: &Manifest, mid: &str, ev: Value) {
         let r = ev["rid"].as_str().unwrap_or_default().to_owned();
         let signer_state = st.clone();
         let (a, m2) = (app.clone(), mid.clone());
-        st.invoker.clone().call_async(app, ev, to, move || signer_state.signer.mint(&a, &m2, &r, MAX_TTL_SECS.min(TICKET_TTL))).await;
+        st.invoker.clone().call_async(app, ev, to, move || signer_state.signer.mint(&a, &m2, &r, kind, MAX_TTL_SECS.min(TICKET_TTL))).await;
     });
 }
 
@@ -161,7 +162,7 @@ async fn admin_call(
         Some(r) if r.auth == Auth::Admin => {}
         _ => return err(StatusCode::NOT_FOUND, "unknown_route", format!("{app} has no admin route {route}")),
     }
-    if !rate_ok(&state, m, &claims.mid) {
+    if !rate_ok(&state, m, &claims.mid).await {
         return err(StatusCode::TOO_MANY_REQUESTS, "rate_limited", "slow down");
     }
     let body = match json_body(&body) {
@@ -169,7 +170,7 @@ async fn admin_call(
         Err(r) => return r,
     };
     let ev = event("route", m, &route, &route, &claims.mid, &rid(), body, json!(query));
-    run_sync(&state, m, &claims.mid, ev).await
+    run_sync(&state, m, &claims.mid, Kind::Admin, ev).await
 }
 
 async fn public_call(
@@ -190,15 +191,20 @@ async fn public_call(
     if !valid_mid(&mid) {
         return err(StatusCode::BAD_REQUEST, "bad_mid", "mid query parameter required");
     }
-    if !rate_ok(&state, m, &mid) {
+    if !rate_ok(&state, m, &mid).await {
         return err(StatusCode::TOO_MANY_REQUESTS, "rate_limited", "slow down");
+    }
+    match state.installs.check(&state.http, &state.platform_url, &state.secrets.internal_key, &m.slug, &mid).await {
+        Lookup::Installed => {}
+        Lookup::NotInstalled => return err(StatusCode::NOT_FOUND, "not_found", "not found"),
+        Lookup::Unknown => return err(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "try again later"),
     }
     let body = match json_body(&body) {
         Ok(b) => b,
         Err(r) => return r,
     };
     let ev = event("public", m, &route, &route, &mid, &rid(), body, json!(query));
-    let mut res = run_sync(&state, m, &mid, ev).await;
+    let mut res = run_sync(&state, m, &mid, Kind::Public, ev).await;
     if res.status() == StatusCode::OK {
         res.headers_mut().insert(header::CACHE_CONTROL, "public, max-age=30".parse().expect("header"));
     }
@@ -251,19 +257,14 @@ async fn webhook(State(state): State<AppState>, Path(app): Path<String>, headers
     };
     let event_id = header_or_field(&headers, "x-ratio-event-id", &payload, &["id", "event_id", "eventId"]);
     if let Some(id) = &event_id {
-        let key = format!("{app}|{id}");
-        let now = now_secs();
-        if state.seen_events.insert(key, now).is_some() {
+        if !state.seen_events.first_seen(&format!("{app}|{id}"), SEEN_TTL).await {
             tracing::info!(%app, %mid, event_id = %id, "duplicate webhook skipped");
             return (StatusCode::OK, Json(json!({ "ok": true, "duplicate": true }))).into_response();
-        }
-        if state.seen_events.len() > 100_000 {
-            state.seen_events.retain(|_, t| now - *t < SEEN_TTL);
         }
     }
     let r = rid();
     tracing::info!(%app, %mid, %topic, rid = %r, "webhook accepted");
-    run_async(&state, m, &mid, event("webhook", m, handler, &topic, &mid, &r, payload, Value::Null));
+    run_async(&state, m, &mid, Kind::Webhook, event("webhook", m, handler, &topic, &mid, &r, payload, Value::Null));
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
 
@@ -298,8 +299,11 @@ async fn oauth_callback(State(state): State<AppState>, Path(app): Path<String>, 
         return err(StatusCode::BAD_GATEWAY, "install_failed", text);
     }
     let mid = res.json::<Value>().await.ok().and_then(|v| v["mid"].as_str().map(str::to_owned)).unwrap_or_default();
+    if valid_mid(&mid) {
+        state.installs.store(&app, &mid, true);
+    }
     if let Some(handler) = &m.on_install {
-        run_async(&state, &m, &mid, event("install", &m, handler, "install", &mid, &rid(), Value::Null, Value::Null));
+        run_async(&state, &m, &mid, Kind::Install, event("install", &m, handler, "install", &mid, &rid(), Value::Null, Value::Null));
     }
     if state.admin_redirect.is_empty() {
         return (StatusCode::OK, Json(json!({ "installed": true, "mid": mid }))).into_response();
@@ -335,7 +339,7 @@ async fn internal_job(State(state): State<AppState>, headers: HeaderMap, Json(b)
     if !valid_mid(&b.mid) {
         return err(StatusCode::BAD_REQUEST, "bad_mid", "invalid mid");
     }
-    run_async(&state, m, &b.mid, event("job", m, handler, &b.job, &b.mid, &rid(), b.data, Value::Null));
+    run_async(&state, m, &b.mid, Kind::Job, event("job", m, handler, &b.job, &b.mid, &rid(), b.data, Value::Null));
     (StatusCode::ACCEPTED, Json(json!({ "queued": true }))).into_response()
 }
 
@@ -373,7 +377,7 @@ async fn internal_cron(State(state): State<AppState>, headers: HeaderMap, Json(b
         Err(e) => return err(StatusCode::BAD_GATEWAY, "platform_unreachable", e.to_string()),
     };
     for mid in &mids {
-        run_async(&state, &m, mid, event("cron", &m, &cron.handler, &b.name, mid, &rid(), Value::Null, Value::Null));
+        run_async(&state, &m, mid, Kind::Cron, event("cron", &m, &cron.handler, &b.name, mid, &rid(), Value::Null, Value::Null));
     }
     (StatusCode::ACCEPTED, Json(json!({ "queued": mids.len() }))).into_response()
 }

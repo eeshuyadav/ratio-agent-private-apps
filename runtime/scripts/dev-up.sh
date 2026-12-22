@@ -21,7 +21,7 @@ stop() { [ -f ".local/$1.pid" ] && kill "$(cat ".local/$1.pid")" 2>/dev/null || 
 for s in platform gateway runner; do stop "$s"; done
 sleep 1
 
-PLATFORM_ADDR=127.0.0.1:4100 GATEWAY_INTERNAL_URL=http://127.0.0.1:4000 STORAGE_DIR=.local/storage \
+DEV_INSTALL_ROUTE=1 PLATFORM_ADDR=127.0.0.1:4100 GATEWAY_INTERNAL_URL=http://127.0.0.1:4000 STORAGE_DIR=.local/storage \
   RATIO_API_BASE_URL="${RATIO_API_BASE_URL:-}" ./target/debug/platform-api > .local/logs/platform.log 2>&1 &
 echo $! > .local/platform.pid
 GATEWAY_ADDR=127.0.0.1:4000 PLATFORM_URL=http://127.0.0.1:4100 RUNNER_URL=http://127.0.0.1:4200 \
