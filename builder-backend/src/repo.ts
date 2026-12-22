@@ -74,6 +74,14 @@ export interface FrozenBuild {
   readonly path: string;
   readonly sandboxId: string;
   readonly frozenAt: number;
+  readonly goesLive?: readonly string[];
+}
+
+export interface PlanRecord {
+  readonly appId: string;
+  readonly planHash: string;
+  readonly title: string;
+  readonly scopes: readonly string[];
 }
 
 export interface SessionRepository {
@@ -93,6 +101,8 @@ export interface BuilderRepository extends SessionRepository {
   spend(taskId: string): Promise<Spend>;
   putFrozen(f: FrozenBuild): Promise<void>;
   getFrozen(appId: string, version: string): Promise<FrozenBuild | null>;
+  putPlan(p: PlanRecord): Promise<void>;
+  getPlan(appId: string, planHash: string): Promise<PlanRecord | null>;
   putTrace(t: TurnTrace): Promise<void>;
   getTrace(turnId: string, attempt: number): Promise<TurnTrace | null>;
   traces(appId: string, limit?: number): Promise<TurnTrace[]>;
@@ -120,6 +130,7 @@ CREATE TABLE IF NOT EXISTS attempts (
 );
 CREATE TABLE IF NOT EXISTS spend (task_id TEXT PRIMARY KEY, usd REAL NOT NULL, tokens INTEGER NOT NULL, tool_calls INTEGER NOT NULL DEFAULT 0, active_ms INTEGER NOT NULL DEFAULT 0, grants INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS frozen (app_id TEXT NOT NULL, version TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (app_id, version));
+CREATE TABLE IF NOT EXISTS plans (app_id TEXT NOT NULL, plan_hash TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (app_id, plan_hash));
 CREATE TABLE IF NOT EXISTS traces (turn_id TEXT NOT NULL, attempt INTEGER NOT NULL, app_id TEXT NOT NULL, at INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (turn_id, attempt));
 CREATE INDEX IF NOT EXISTS traces_app ON traces (app_id, at);
 CREATE TABLE IF NOT EXISTS pending_actions (id TEXT PRIMARY KEY, app_id TEXT NOT NULL, created_at INTEGER NOT NULL, json TEXT NOT NULL);
@@ -239,6 +250,15 @@ export class SqliteBuilderRepository implements BuilderRepository {
 
   async putFrozen(f: FrozenBuild): Promise<void> {
     this.db.prepare('INSERT OR REPLACE INTO frozen (app_id, version, json) VALUES (?, ?, ?)').run(f.appId, f.version, JSON.stringify(f));
+  }
+
+  async putPlan(p: PlanRecord): Promise<void> {
+    this.db.prepare('INSERT OR REPLACE INTO plans (app_id, plan_hash, json) VALUES (?, ?, ?)').run(p.appId, p.planHash, JSON.stringify(p));
+  }
+
+  async getPlan(appId: string, planHash: string): Promise<PlanRecord | null> {
+    const r = this.db.prepare('SELECT json FROM plans WHERE app_id = ? AND plan_hash = ?').get(appId, planHash) as Row | undefined;
+    return r ? (JSON.parse(r.json as string) as PlanRecord) : null;
   }
 
   async getFrozen(appId: string, version: string): Promise<FrozenBuild | null> {

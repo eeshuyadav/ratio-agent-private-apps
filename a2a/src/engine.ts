@@ -320,7 +320,7 @@ export class Engine {
       publishedVersion: published,
       memory: this.memory(t.appId),
       signal: ctrl.signal,
-      emit: (out) => this.serial(() => this.applyOutput(taskId, out)),
+      emit: (out, meta) => this.serial(() => this.applyOutput(taskId, out, meta)),
     };
     try {
       await this.backend.handle(input, ctx);
@@ -331,12 +331,13 @@ export class Engine {
     }
   }
 
-  private agentMessage(t: TaskRecord, out: unknown): Message {
-    return { messageId: `msg_${randomUUID()}`, role: 'ROLE_AGENT', parts: [dataPart(out as never)], taskId: t.id, contextId: t.appId };
+  private agentMessage(t: TaskRecord, out: unknown, meta?: Rec): Message {
+    return { messageId: `msg_${randomUUID()}`, role: 'ROLE_AGENT', parts: [dataPart(out as never)], taskId: t.id, contextId: t.appId, ...(meta ? { metadata: { [this.metaKey]: meta } } : {}) };
   }
 
-  private async applyOutput(taskId: string, raw: unknown): Promise<void> {
+  private async applyOutput(taskId: string, raw: unknown, meta?: Readonly<Record<string, unknown>>): Promise<void> {
     const out = validateOutput(raw);
+    const extra = meta && Object.keys(meta).length ? (JSON.parse(JSON.stringify(meta)) as Rec) : undefined;
     await this.repo.tx(async () => {
       const t = (await this.repo.getTask(taskId)) as TaskRecord;
       if (TERMINAL.has(t.state)) throw new Error('the task has ended');
@@ -374,13 +375,14 @@ export class Engine {
         if (app?.publishedVersion) throw new Error('install_ready is for the first publish only');
       }
       if (statusChanged) {
-        t.statusMessage = this.agentMessage(t, out);
+        t.statusMessage = this.agentMessage(t, out, extra);
         await this.repo.appendMessage(t.id, t.statusMessage);
       }
       if (t.state !== before) t.stateSince = now;
       t.updatedAt = now;
       await this.repo.putTask(t);
-      const artifact = artifactOf(out);
+      const base = artifactOf(out);
+      const artifact = extra ? { ...base, metadata: { ...base.metadata, [this.metaKey]: extra } } : base;
       await this.repo.putArtifact(t.id, artifact);
       await this.emit(t, { artifactUpdate: { taskId: t.id, contextId: t.appId, artifact, append: false, lastChunk: true } });
       if (statusChanged) await this.emit(t, this.statusEvent(t));

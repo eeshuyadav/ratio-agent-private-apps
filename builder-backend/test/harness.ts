@@ -143,9 +143,9 @@ export async function world(o: { script?: (c: FakeTurnContext) => FakeScript; ba
     handle: (input: Parameters<SdkBuilderBackend['handle']>[0], ctx: Parameters<SdkBuilderBackend['handle']>[1]) =>
       backend.handle(input, {
         ...ctx,
-        emit: async (out) => {
+        emit: async (out, meta) => {
           outputs.push(out);
-          await ctx.emit(out);
+          await ctx.emit(out, meta);
         },
       }),
   };

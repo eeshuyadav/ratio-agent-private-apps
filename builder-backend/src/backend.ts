@@ -46,10 +46,43 @@ export interface PublishRequest {
   readonly versionHash: string;
   readonly frozen: FrozenBuild;
   readonly sandbox: BuilderSandbox;
+  readonly merchant: { readonly storeId: string; readonly mid: string | null };
+  readonly publishedVersion: string | null;
+  readonly plan: { readonly title: string; readonly scopes: readonly string[] } | null;
+}
+
+export interface PendingStep {
+  readonly kind: string;
+  readonly detail: Readonly<Record<string, unknown>>;
+}
+
+export interface PublishOutcome {
+  readonly kind: 'install_ready' | 'done';
+  readonly version: string;
+  readonly installUrl?: string;
+  readonly summary?: string;
+  readonly changes?: readonly string[];
+  readonly pendingSteps: readonly PendingStep[];
+  readonly details?: Readonly<Record<string, unknown>>;
 }
 
 export interface Publisher {
-  publish(r: PublishRequest): Promise<void>;
+  publish(r: PublishRequest): Promise<PublishOutcome | void>;
+}
+
+export interface Emission {
+  readonly message: BuilderOutput;
+  readonly meta?: Readonly<Record<string, unknown>>;
+}
+
+export function publishEmissions(o: PublishOutcome, frozen: FrozenBuild, publishedVersion: string | null): Emission[] {
+  const meta = { publish: { version: o.version, pendingSteps: o.pendingSteps, ...(o.details ? { details: o.details } : {}) } };
+  const changes = (o.changes ?? frozen.goesLive ?? []).slice(0, 20).map((c) => c.slice(0, 500));
+  const first = publishedVersion === null && o.kind === 'install_ready';
+  const summary = (o.summary ?? (first ? `Version ${o.version} of your app is ready to install on your store.` : `Version ${o.version} of your app is live on your store.`)).slice(0, 1000);
+  const done: Emission = { message: { kind: 'done', summary, changes: changes.length ? changes : [`Version ${o.version}`], version: o.version }, meta };
+  if (!first) return [done];
+  return [{ message: { kind: 'install_ready', version: o.version, ...(o.installUrl ? { installUrl: o.installUrl } : {}) }, meta }, done];
 }
 
 export const DEFAULT_MODELS: ModelConfig = { small: 'claude-sonnet-5-5', large: 'claude-opus-5-5', byPhase: {} };
@@ -98,6 +131,8 @@ export interface SdkBackendOptions {
   readonly sleep?: (ms: number) => Promise<void>;
   readonly onTrace?: (t: TurnTrace) => void;
 }
+
+type TurnResult = BuilderOutput | Emission[];
 
 const CONTINUE_KINDS = new Set(['progress', 'preview', 'test_report', 'install_ready']);
 const LONG_PHASES = new Set(['building', 'reviewing', 'testing', 'publishing', 'publish_pending']);
@@ -326,10 +361,12 @@ export class SdkBuilderBackend implements BuilderBackend {
       const hit = this.exceeded(ctx, await this.o.repo.spend(ctx.taskId));
       if (hit) return this.limitReached(ctx, hit);
       const turnId = n === 0 ? ctx.turnId : `${ctx.turnId}.c${n}`;
-      const out = await this.turnWithRetry(event, turnId, n, ctx);
-      if (!out || ctx.signal.aborted) return;
-      if ('hit' in out) return this.limitReached(ctx, out.hit);
-      await ctx.emit(out);
+      const res = await this.turnWithRetry(event, turnId, n, ctx);
+      if (!res || ctx.signal.aborted) return;
+      if (!Array.isArray(res) && 'hit' in res) return this.limitReached(ctx, res.hit);
+      const list: Emission[] = Array.isArray(res) ? res : [{ message: res }];
+      for (const e of list) await ctx.emit(e.message, e.meta);
+      const out = list[list.length - 1]!.message;
       if (out.kind === 'done' && out.version !== null && out.version !== ctx.publishedVersion) {
         await this.o.memory.recordRelease(ctx.appId, out.version, out.summary.split('\n')[0]!.slice(0, 200), { turnId: `${turnId}.release` }).catch(() => undefined);
       }
@@ -339,7 +376,7 @@ export class SdkBuilderBackend implements BuilderBackend {
     await ctx.emit(problem('internal', 'This task needed more steps than allowed.', 'Nothing more was published. Ask again to continue from here.'));
   }
 
-  private async turnWithRetry(event: TurnEvent, turnId: string, chain: number, ctx: BuilderContext): Promise<BuilderOutput | { hit: LimitKind } | null> {
+  private async turnWithRetry(event: TurnEvent, turnId: string, chain: number, ctx: BuilderContext): Promise<TurnResult | { hit: LimitKind } | null> {
     let busy = 0;
     let retried = false;
     for (let attempt = 1; ; attempt++) {
@@ -444,13 +481,13 @@ export class SdkBuilderBackend implements BuilderBackend {
     if (!planHash || !planGateOpen(state.work)) throw new TurnFailure('gate_closed', 'a publish card needs an approved plan');
     const tree = await freezeWorkspace(sbx, m.version);
     const vh = versionHash({ planHash, version: m.version, manifestSha256: tree.manifestSha256, bundleSha256: tree.bundleSha256 });
-    await this.o.repo.putFrozen({ appId: state.appId, version: m.version, versionHash: vh, planHash, bundleSha256: tree.bundleSha256, manifestSha256: tree.manifestSha256, files: tree.files, path: frozenDir(sbx, m.version), sandboxId: sbx.id, frozenAt: this.now() });
+    await this.o.repo.putFrozen({ appId: state.appId, version: m.version, versionHash: vh, planHash, bundleSha256: tree.bundleSha256, manifestSha256: tree.manifestSha256, files: tree.files, path: frozenDir(sbx, m.version), sandboxId: sbx.id, frozenAt: this.now(), goesLive: m.goesLive });
     live.message = { ...m, versionHash: vh };
     trace.mark('frozen', `${m.version} ${tree.files} files`);
     void taskId;
   }
 
-  private async runTurn(event: TurnEvent, turnId: string, attempt: number, chain: number, ctx: BuilderContext): Promise<BuilderOutput> {
+  private async runTurn(event: TurnEvent, turnId: string, attempt: number, chain: number, ctx: BuilderContext): Promise<TurnResult> {
     const { appId, taskId } = ctx;
     const repo = this.o.repo;
     if (!(await repo.claimAttempt({ turnId, attempt, appId, taskId, at: this.now() }))) throw new TurnFailure('already_ran');
@@ -495,11 +532,27 @@ export class SdkBuilderBackend implements BuilderBackend {
       this.clearIdle(appId);
       const frozen = await this.verifyGates(bundle.state, event, sbx, trace);
       if (frozen && event.kind === 'approval') {
+        let outcome: PublishOutcome | void;
         try {
-          await this.publisher.publish({ appId, taskId, version: frozen.version, versionHash: frozen.versionHash, frozen, sandbox: sbx });
+          const plan = await repo.getPlan(appId, frozen.planHash);
+          outcome = await this.publisher.publish({ appId, taskId, version: frozen.version, versionHash: frozen.versionHash, frozen, sandbox: sbx, merchant: { storeId: ctx.merchant.storeId, mid: ctx.merchant.mid }, publishedVersion: ctx.publishedVersion, plan: plan ? { title: plan.title, scopes: plan.scopes } : null });
           trace.mark('published', frozen.version);
         } catch (e) {
           throw new TurnFailure('publish_failed', e instanceof Error ? e.message : String(e));
+        }
+        if (outcome) {
+          const emissions = publishEmissions(outcome, frozen, ctx.publishedVersion);
+          const derived = { a2a: { taskId, contextId: appId }, phase: 'publishing', openQuestion: null, work: { attempts: { turns: bundle.state.work.attempts.turns + 1, fix: bundle.state.work.attempts.fix } } } as StatePatch;
+          const result = await this.o.memory.endTurn(appId, turnId, { state: derived });
+          begun = false;
+          await settleSpend();
+          await ctx.memory.write(STATE_FILE, `${JSON.stringify(result.state, null, 2)}\n`).catch(() => undefined);
+          await repo.finishAttempt(turnId, attempt, 'ok', this.now());
+          const t = trace.finish('ok', null, null, emissions[emissions.length - 1]!.message.kind);
+          await repo.putTrace(t);
+          this.o.onTrace?.(t);
+          this.armIdle(appId);
+          return emissions;
         }
       }
 
@@ -621,6 +674,7 @@ export class SdkBuilderBackend implements BuilderBackend {
       }
       await this.freeze(sbx, live, bundle.state, taskId, trace);
       const message = live.message as BuilderOutput;
+      if (message.kind === 'plan_card') await repo.putPlan({ appId, planHash: message.planHash, title: message.title, scopes: message.scopes });
       const derived = this.derivedPatch(message, event, bundle.state, ctx);
       const updates = this.combine(live.updates, derived);
       let result;

@@ -14,7 +14,7 @@ export interface AppMemory {
 export interface BuilderContext extends TurnContextFields {
   readonly memory: AppMemory;
   readonly signal: AbortSignal;
-  emit(out: BuilderOutput): Promise<void>;
+  emit(out: BuilderOutput, meta?: Readonly<Record<string, unknown>>): Promise<void>;
 }
 
 export interface BuilderBackend {
