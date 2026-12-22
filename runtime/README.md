@@ -199,3 +199,7 @@ process; on Lambda reserved concurrency is the cross-replica cap. Run the Redis 
   as the secret store and the CodeBuild publish pipeline are not written yet.
 - The local runner keeps one process per app; Lambda runs one event per instance.
 - Nothing has been deployed to AWS.
+
+## Webhook subscriptions per merchant
+
+Ratio keeps two tables: developer-portal webhook *defaults* (templates) and real per-merchant subscriptions. Defaults are copied to a merchant only at install time (os-devecosystem `copyDefaultsOnInstall`), so a default added after a merchant installed never delivers to that merchant. The Platform API therefore registers every manifest webhook for the merchant itself right after the OAuth exchange, with the merchant access token: `POST {RATIO_API_BASE_URL}/api/v1/app-webhooks {eventName, webhookUrl}` where `webhookUrl = {PUBLIC_GATEWAY_URL}/{app}/webhook`. For existing installs (or after a version adds a topic) call `POST /internal/webhooks/sync/{app}/{mid}` with the internal key. Verified on UAT with Plix Kids on 23 Dec 2026: the default added after install got no delivery; after the self-registration the next order's `orders/create` arrived, signature verified, handler ran.

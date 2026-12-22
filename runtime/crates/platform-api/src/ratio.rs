@@ -122,6 +122,10 @@ pub async fn exchange(State(state): State<AppState>, _: Internal, Json(b): Json<
     }
     store_tokens(&state, &b.app, &mid, &t).await?;
     tracing::info!(app = %b.app, %mid, "installed");
+    let (st, app, m) = (state.clone(), b.app.clone(), mid.clone());
+    tokio::spawn(async move {
+        let _ = register_webhooks(&st, &app, &m).await;
+    });
     Ok(Json(json!({ "mid": mid })))
 }
 
@@ -266,8 +270,61 @@ pub async fn handle(State(state): State<AppState>, Caller(t): Caller, Json(b): J
     Ok(Json(json!({ "status": status, "body": body })))
 }
 
+pub async fn register_webhooks(state: &Inner, app: &str, mid: &str) -> ApiResult<Vec<Value>> {
+    let m = state.manifest(app)?;
+    if m.webhooks.is_empty() || state.ratio_base.is_empty() || state.public_gateway_url.is_empty() {
+        tracing::info!(%app, %mid, "webhook registration skipped: no webhooks, RATIO_API_BASE_URL or PUBLIC_GATEWAY_URL");
+        return Ok(vec![]);
+    }
+    let token = access_token(state, app, mid).await?;
+    if token.starts_with("dev-") {
+        return Ok(vec![]);
+    }
+    let url = format!("{}/{app}/webhook", state.public_gateway_url);
+    let mut out = Vec::new();
+    for topic in m.webhooks.keys() {
+        let res = state
+            .http
+            .post(format!("{}/api/v1/app-webhooks", state.ratio_base))
+            .bearer_auth(&token)
+            .json(&json!({ "eventName": topic, "webhookUrl": url }))
+            .send()
+            .await;
+        let (status, ok) = match res {
+            Ok(r) => {
+                let code = r.status().as_u16();
+                let body = r.text().await.unwrap_or_default();
+                let exists = code == 409 || body.to_ascii_lowercase().contains("already");
+                (code, r_ok(code) || exists)
+            }
+            Err(_) => (0, false),
+        };
+        if ok {
+            tracing::info!(%app, %mid, %topic, status, "merchant webhook registered");
+        } else {
+            tracing::warn!(%app, %mid, %topic, status, "merchant webhook registration failed");
+        }
+        out.push(json!({ "topic": topic, "status": status, "ok": ok }));
+    }
+    Ok(out)
+}
+
+fn r_ok(code: u16) -> bool {
+    (200..300).contains(&code)
+}
+
+async fn sync_webhooks(State(state): State<AppState>, _: Internal, Path((app, mid)): Path<(String, String)>) -> ApiResult<Json<Value>> {
+    if !ratio_common::manifest::valid_mid(&mid) {
+        return Err(ApiError::BadRequest("invalid merchant id".into()));
+    }
+    let results = register_webhooks(&state, &app, &mid).await?;
+    Ok(Json(json!({ "app": app, "mid": mid, "results": results })))
+}
+
 pub fn internal_router(state: AppState, dev_install: bool) -> Router {
-    let mut r = Router::new().route("/internal/installs/{app}/{mid}", get(installed));
+    let mut r = Router::new()
+        .route("/internal/installs/{app}/{mid}", get(installed))
+        .route("/internal/webhooks/sync/{app}/{mid}", post(sync_webhooks));
     if dev_install {
         tracing::warn!("dev install route enabled");
         r = r.route("/internal/dev/install", post(dev_install_handler));

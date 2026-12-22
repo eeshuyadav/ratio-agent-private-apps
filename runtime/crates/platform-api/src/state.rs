@@ -51,6 +51,7 @@ pub struct Inner {
     pub storage_dir: PathBuf,
     pub ratio_base: String,
     pub gateway_url: String,
+    pub public_gateway_url: String,
     pub fetch_allow_http: bool,
     pub http: reqwest::Client,
 }
@@ -77,6 +78,7 @@ impl Load for AppState {
             storage_dir: PathBuf::from(env("STORAGE_DIR", ".local/storage")),
             ratio_base: env("RATIO_API_BASE_URL", "").trim_end_matches('/').to_owned(),
             gateway_url: env("GATEWAY_INTERNAL_URL", "http://127.0.0.1:4000").trim_end_matches('/').to_owned(),
+            public_gateway_url: env("PUBLIC_GATEWAY_URL", "").trim_end_matches('/').to_owned(),
             fetch_allow_http: env("FETCH_ALLOW_HTTP", "false") == "true",
             http: reqwest::Client::builder().timeout(Duration::from_secs(10)).build()?,
             secrets,

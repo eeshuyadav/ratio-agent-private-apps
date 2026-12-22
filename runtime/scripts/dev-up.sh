@@ -15,7 +15,7 @@ stop() { [ -f ".local/$1.pid" ] && kill "$(cat ".local/$1.pid")" 2>/dev/null || 
 for s in platform gateway runner; do stop "$s"; done
 sleep 1
 
-DEV_INSTALL_ROUTE=1 PLATFORM_ADDR="127.0.0.1:${PLATFORM_PORT}" GATEWAY_INTERNAL_URL="http://127.0.0.1:${GATEWAY_PORT}" STORAGE_DIR=.local/storage \
+DEV_INSTALL_ROUTE=1 PUBLIC_GATEWAY_URL="${PUBLIC_BASE_URL:-}" PLATFORM_ADDR="127.0.0.1:${PLATFORM_PORT}" GATEWAY_INTERNAL_URL="http://127.0.0.1:${GATEWAY_PORT}" STORAGE_DIR=.local/storage \
   DB_READ_RPS="${DB_READ_RPS:-50}" DB_WRITE_RPS="${DB_WRITE_RPS:-25}" \
   DB_QUOTA_ITEMS="${DB_QUOTA_ITEMS:-1000000}" DB_QUOTA_BYTES="${DB_QUOTA_BYTES:-1073741824}" \
   DB_QUOTA_OVERRIDES="${DB_QUOTA_OVERRIDES:-evil-loop=1000:100000}" \
