@@ -11,6 +11,7 @@
     "starter:pack": "node src/tools/pack-starter.ts",
     "smoke": "node --env-file-if-exists=.env test/smoke.ts",
     "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts",
     "template:build": "node --env-file-if-exists=.env src/tools/build-template.ts",
     "a2a:start": "npm --prefix a2a start",
     "a2a:test": "npm --prefix a2a test",

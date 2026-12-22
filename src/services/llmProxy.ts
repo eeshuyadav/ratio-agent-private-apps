@@ -12,10 +12,55 @@ export function spentUsd(projectId: string): number {
   return r.s;
 }
 
-type Usage = { model: string | null; input: number; cacheWrite: number; cacheRead: number; output: number };
+export type Usage = { model: string | null; input: number; cacheWrite: number; cacheRead: number; output: number };
 
-export function costUsd(u: Usage, priceIn = cfg.priceInPerMTok, priceOut = cfg.priceOutPerMTok): number {
-  return ((u.input + u.cacheWrite * 1.25 + u.cacheRead * 0.1) * priceIn + u.output * priceOut) / 1_000_000;
+export interface Prices {
+  readonly in: number;
+  readonly out: number;
+}
+
+export const DEFAULT_PRICES: Readonly<Record<string, Prices>> = {
+  'claude-opus-5-5': { in: 4, out: 20 },
+  'claude-sonnet-5-5': { in: 2, out: 10 },
+  'claude-haiku-5-5': { in: 0.1, out: 0.5 },
+};
+
+const FAMILY: readonly [RegExp, string][] = [
+  [/opus/i, 'claude-opus-5-5'],
+  [/sonnet/i, 'claude-sonnet-5-5'],
+  [/haiku/i, 'claude-haiku-5-5'],
+];
+
+function configuredPrice(v: string | undefined): number {
+  const n = Number(v);
+  return v !== undefined && v.trim() !== '' && Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+export function defaultPrices(model: string | null): Prices {
+  const m = model ?? '';
+  const exact = DEFAULT_PRICES[m];
+  if (exact) return exact;
+  const fam = FAMILY.find(([re]) => re.test(m));
+  return DEFAULT_PRICES[fam ? fam[1] : 'claude-opus-5-5'] as Prices;
+}
+
+const warned = new Set<string>();
+
+export function pricesFor(model: string | null, env: NodeJS.ProcessEnv = process.env, warn: (msg: string) => void = console.warn): Prices {
+  const pin = configuredPrice(env.PRICE_IN_PER_MTOK);
+  const pout = configuredPrice(env.PRICE_OUT_PER_MTOK);
+  if (pin && pout) return { in: pin, out: pout };
+  const d = defaultPrices(model);
+  const key = model ?? 'unknown';
+  if (!warned.has(key)) {
+    warned.add(key);
+    warn(`llm proxy: PRICE_IN_PER_MTOK or PRICE_OUT_PER_MTOK is unset or 0, pricing ${key} at built-in defaults ($${pin || d.in} in, $${pout || d.out} out per MTok) so the spend cap still applies`);
+  }
+  return { in: pin || d.in, out: pout || d.out };
+}
+
+export function costUsd(u: Usage, prices: Prices = pricesFor(u.model)): number {
+  return ((u.input + u.cacheWrite * 1.25 + u.cacheRead * 0.1) * prices.in + u.output * prices.out) / 1_000_000;
 }
 
 function record(projectId: string, u: Usage): void {
