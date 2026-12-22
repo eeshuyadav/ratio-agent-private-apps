@@ -9,6 +9,7 @@ One contract for the A2A server (`a2a/`), the per-app memory
 | Messages, Arya to builder and builder to Arya | `src/messages.ts` | `schema/messages.schema.json` (`$defs/AryaInput`, `$defs/BuilderOutput`) | `a2a/src/contract.ts` (`parseSend`, `validateOutput`) |
 | Turn input handed to `BuilderBackend` | `src/turn.ts` (`BuilderInput`, `TurnInput`, `toTurnInput`) | `schema/turn-input.schema.json` | `a2a/src/engine.ts` builds it |
 | Backend input events: `runtime_alert`, `install_result` (internal, never A2A) | `src/events.ts` (`BackendEvent`, `validateBackendEvent`) | `schema/backend-events.schema.json` | the builder backend, before it runs a turn for one |
+| Live step events, backend to client (live-only, never A2A messages) | `src/progress.ts` (`StepEvent`, `validateStepEvent`) | `schema/step-event.schema.json` | `a2a/src/engine.ts` before it streams a step |
 | STATE.json | `src/state.ts` | `schema/state.schema.json` | `builder-memory/src/schema.ts` (`validateState`, `validateStatePatch`) |
 | Plan hash, version hash, approval bytes, turn ids | `src/hash.ts` | none | `a2a/src/contract.ts` recomputes `planHash`; `a2a/src/approval.ts` verifies over `approvalMessage` |
 | Id patterns, limits, semver order | `src/ids.ts` (`compareSemver`, `PLAN_SCOPE`), `LIMITS` | inlined as `pattern` and `maxLength` | both packages import them |

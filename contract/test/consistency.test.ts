@@ -17,7 +17,7 @@ import { approvalMessage as kitApprovalMessage, planHash as kitPlanHash, version
 import { FsStorage } from '../../builder-memory/src/fsStorage.ts';
 import { BuilderMemory } from '../../builder-memory/src/memory.ts';
 import { validateState } from '../../builder-memory/src/schema.ts';
-import { compareSemver, type BuilderOutput, type PlanCard, type Schema, toTurnInput, type TurnInput, validate, validateBackendEvent } from '../src/index.ts';
+import { compareSemver, type BuilderOutput, type PlanCard, type Schema, toTurnInput, type TurnInput, validate, validateBackendEvent, validateStepEvent } from '../src/index.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
@@ -32,6 +32,7 @@ const messages = json(path.join(root, 'schema/messages.schema.json')) as Schema;
 const stateSchema = json(path.join(root, 'schema/state.schema.json')) as Schema;
 const turnSchema = json(path.join(root, 'schema/turn-input.schema.json')) as Schema;
 const eventSchema = json(path.join(root, 'schema/backend-events.schema.json')) as Schema;
+const stepSchema = json(path.join(root, 'schema/step-event.schema.json')) as Schema;
 const asOutput = (v: unknown) => validate(messages, v, { $ref: '#/$defs/BuilderOutput' });
 const asInput = (v: unknown) => validate(messages, v, { $ref: '#/$defs/AryaInput' });
 
@@ -114,6 +115,30 @@ test('backend events are not A2A messages', () => {
     assert.notDeepEqual(asInput(value), []);
     assert.throws(() => validateOutput(value));
   }
+});
+
+for (const { name, value } of dir(path.join(root, 'examples/steps'))) {
+  test(`step example ${name} passes the step schema and the validator, and is not an A2A message`, () => {
+    assert.deepEqual(validate(stepSchema, value), []);
+    assert.deepEqual(validateStepEvent(value), value);
+    assert.notDeepEqual(asOutput(value), []);
+    assert.throws(() => validateOutput(value));
+  });
+}
+
+for (const { name, value } of dir(path.join(root, 'examples/steps/invalid'))) {
+  test(`invalid step ${name} is refused by the step schema and the validator`, () => {
+    assert.notDeepEqual(validate(stepSchema, value), []);
+    assert.throws(() => validateStepEvent(value));
+  });
+}
+
+test('the step validator refuses labels that look like secrets', () => {
+  const base = { seq: 1, at: '2026-12-23T10:00:00.000Z', kind: 'run' };
+  for (const label of ['Running sk-ant-api03-abcdefghijklmnop', 'token=abc123', 'Bearer eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJ4In0', 'ghp_abcdefghijklmnopqrstu', 'x'.repeat(40)]) {
+    assert.throws(() => validateStepEvent({ ...base, label }), /secret/, label);
+  }
+  for (const label of ['Editing src/handlers/settings.ts', 'Editing src/components/admin/SettingsFormWithPreview.tsx', 'Editing src/lib/tokens.ts', 'Using skill: builder']) assert.equal(validateStepEvent({ ...base, label }).label, label);
 });
 
 test('compareSemver orders numerically and refuses non-semver', () => {

@@ -1,0 +1,7 @@
+{
+  "seq": 1,
+  "at": "2026-12-23T10:00:00.000Z",
+  "label": "Running checks",
+  "kind": "run",
+  "command": "npm run check"
+}
