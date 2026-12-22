@@ -1,0 +1,12 @@
+{
+  "source": {
+    "types.ts": "runtime/shim/src/types.ts",
+    "errors.ts": "runtime/shim/src/shim.ts HttpError"
+  },
+  "pinnedAt": "2026-12-23",
+  "files": {
+    "types.ts": "daabaeaeb6b9b811015fc514bc12adf4608987f9d11f46e2e797e1e6832bac01",
+    "errors.ts": "d4a1c9ff30685ea1ff1e351cea79a67431334a66473f77e010026d2d5359f2b7",
+    "index.ts": "d95eb1097101c9f5ba1e13d517eebb0e3dc56bbda11d5e8646c3e948dd83d44c"
+  }
+}

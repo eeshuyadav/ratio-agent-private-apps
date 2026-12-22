@@ -1,0 +1,23 @@
+{
+  "slug": "starter",
+  "name": "Starter App",
+  "tables": ["settings", "stats", "seen_events"],
+  "routes": {
+    "getSettings": { "auth": "admin" },
+    "saveSettings": { "auth": "admin" },
+    "getStats": { "auth": "admin" },
+    "startExampleJob": { "auth": "admin" }
+  },
+  "webhooks": {
+    "order.created": "exampleOrderWebhook"
+  },
+  "jobs": {
+    "example": "exampleJob"
+  },
+  "cron": {
+    "daily": { "schedule": "cron(0 3 * * ? *)", "handler": "exampleDailyCron" }
+  },
+  "onInstall": "onInstall",
+  "fetch": [],
+  "limits": { "concurrency": 10, "rps": 20, "timeoutMs": 10000, "memoryMb": 256 }
+}

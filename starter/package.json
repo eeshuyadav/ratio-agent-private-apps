@@ -1,0 +1,37 @@
+{
+  "name": "ratio-private-app",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "check": "npm run typecheck && npm run static && npm test",
+    "typecheck": "tsc -p tsconfig.json && tsc -p admin/tsconfig.json && tsc -p widget/tsconfig.json",
+    "static": "node scripts/check-static.ts",
+    "test": "node --test \"test/**/*.test.ts\"",
+    "admin:dev": "vite admin --mode mock",
+    "admin:dev:live": "vite admin",
+    "admin:build": "vite build admin",
+    "admin:zip": "npm run admin:build && node scripts/zip-admin.ts",
+    "widget:build": "node scripts/build-widget.ts",
+    "build": "npm run admin:zip && npm run widget:build",
+    "bundle:check": "node scripts/bundle-check.ts",
+    "stack:test": "node scripts/local-stack.ts"
+  },
+  "dependencies": {
+    "@ant-design/v5-patch-for-react-19": "^1.0.3",
+    "@primathonos/orion": "0.4.2",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "esbuild": "^0.25.0",
+    "typescript": "~5.9.3",
+    "vite": "^6.4.0"
+  }
+}

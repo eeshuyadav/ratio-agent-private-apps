@@ -1,0 +1,283 @@
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { createServer as createHttpServer, type Server } from "node:http";
+import { createServer as createNetServer } from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { parseConfig } from "../widget/src/config.ts";
+import { stageBackend, starterRoot } from "./stage-backend.ts";
+
+const runtime = realpathSync(path.resolve(process.env.RUNTIME_DIR ?? path.join(starterRoot, "../runtime")));
+const bin = (name: string) => path.join(runtime, "target/debug", name);
+for (const need of [bin("gateway"), bin("platform-api"), path.join(runtime, "shim/src/runner.ts")]) {
+  if (!existsSync(need)) {
+    console.error(`missing ${need}. Build the runtime first (cd runtime && cargo build) or set RUNTIME_DIR.`);
+    process.exit(1);
+  }
+}
+
+const work = realpathSync(mkdtempSync(path.join(os.tmpdir(), "starter-stack-")));
+const logs = path.join(work, "logs");
+const secretsDir = path.join(work, "secrets");
+const storage = path.join(work, "storage");
+mkdirSync(logs, { recursive: true });
+
+const children: ChildProcess[] = [];
+let container = "";
+let fakeRatio: Server | null = null;
+const results: { name: string; ok: boolean; detail?: string }[] = [];
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const s = createNetServer();
+    s.once("error", reject);
+    s.listen(0, "127.0.0.1", () => {
+      const port = (s.address() as { port: number }).port;
+      s.close(() => resolve(port));
+    });
+  });
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function waitFor<T>(fn: () => Promise<T>, ok: (v: T) => boolean, ms = 20_000): Promise<T> {
+  const end = Date.now() + ms;
+  let last = await fn();
+  while (!ok(last) && Date.now() < end) {
+    await sleep(300);
+    last = await fn();
+  }
+  return last;
+}
+
+function start(name: string, cmd: string, args: string[], env: Record<string, string>) {
+  const out = openSync(path.join(logs, `${name}.log`), "a");
+  const child = spawn(cmd, args, { cwd: work, env: { PATH: process.env.PATH ?? "/usr/bin:/bin", ...env }, stdio: ["ignore", out, out] });
+  children.push(child);
+  return child;
+}
+
+async function check(name: string, fn: () => Promise<string | undefined | void>) {
+  try {
+    const detail = (await fn()) ?? undefined;
+    results.push({ name, ok: true, detail });
+    console.log(`ok    ${name}${detail ? `  (${detail})` : ""}`);
+  } catch (e) {
+    results.push({ name, ok: false, detail: (e as Error).message });
+    console.log(`FAIL  ${name}: ${(e as Error).message}`);
+  }
+}
+
+function expect(cond: unknown, message: string): asserts cond {
+  if (!cond) throw new Error(message);
+}
+
+async function teardown() {
+  for (const c of children) if (c.exitCode === null) c.kill("SIGTERM");
+  fakeRatio?.close();
+  if (container) {
+    try {
+      execFileSync("docker", ["rm", "-f", container], { stdio: "ignore" });
+    } catch {}
+  }
+}
+
+process.on("SIGINT", async () => {
+  await teardown();
+  process.exit(130);
+});
+
+const mid = `starter${Date.now().toString(36)}`;
+let failed = false;
+
+try {
+  const [dbPort, platformPort, gatewayPort, runnerPort, ratioPort] = await Promise.all([freePort(), freePort(), freePort(), freePort(), freePort()]);
+  const platformUrl = `http://127.0.0.1:${platformPort}`;
+  const gw = `http://127.0.0.1:${gatewayPort}`;
+  const { slug } = stageBackend(path.join(work, "apps"), path.join(runtime, "shim/src/shim.ts"));
+  console.log(`staged ${slug} in ${work}; mysql :${dbPort}, platform :${platformPort}, gateway :${gatewayPort}, runner :${runnerPort}`);
+
+  fakeRatio = createHttpServer((req, res) => {
+    if (req.method === "POST" && req.url === "/api/v1/oauth/token") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ access_token: "local-access", refresh_token: "local-refresh", expires_in: 3600, merchant_id: mid }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((r) => fakeRatio?.listen(ratioPort, "127.0.0.1", () => r()));
+
+  const dbRoot = randomBytes(18).toString("hex");
+  container = `starter-stack-${Date.now().toString(36)}`;
+  execFileSync(
+    "docker",
+    ["run", "-d", "--rm", "--name", container, "-e", "MYSQL_ROOT_PASSWORD", "-p", `127.0.0.1:${dbPort}:3306`, process.env.MYSQL_IMAGE ?? "mysql:9.7.0"],
+    { env: { ...process.env, MYSQL_ROOT_PASSWORD: dbRoot }, stdio: "ignore" },
+  );
+
+  const base = { APPS_DIR: path.join(work, "apps"), DB_HOST: "127.0.0.1", DB_PORT: String(dbPort) };
+  execFileSync(bin("platform-api"), ["dev-secrets", secretsDir], { cwd: work, env: { ...process.env, ...base }, stdio: "ignore" });
+  const platformSecrets = path.join(secretsDir, "platform-secrets.json");
+  const gatewaySecrets = path.join(secretsDir, "gateway-secrets.json");
+
+  let provisioned = false;
+  for (let i = 0; i < 60 && !provisioned; i++) {
+    try {
+      execFileSync(bin("platform-api"), ["provision"], {
+        cwd: work,
+        env: { ...process.env, ...base, PLATFORM_SECRETS: platformSecrets, ADMIN_DB_URL: `mysql://root:${dbRoot}@127.0.0.1:${dbPort}/mysql` },
+        stdio: "ignore",
+      });
+      provisioned = true;
+    } catch {
+      await sleep(2000);
+    }
+  }
+  expect(provisioned, "MySQL did not come up for provisioning within 120 s");
+  console.log("mysql provisioned");
+
+  start("platform", bin("platform-api"), [], {
+    ...base,
+    PLATFORM_SECRETS: platformSecrets,
+    PLATFORM_ADDR: `127.0.0.1:${platformPort}`,
+    STORAGE_DIR: storage,
+    GATEWAY_INTERNAL_URL: gw,
+    RATIO_API_BASE_URL: `http://127.0.0.1:${ratioPort}`,
+  });
+  start("gateway", bin("gateway"), [], {
+    APPS_DIR: base.APPS_DIR,
+    GATEWAY_SECRETS: gatewaySecrets,
+    GATEWAY_ADDR: `127.0.0.1:${gatewayPort}`,
+    PLATFORM_URL: platformUrl,
+    RUNNER_URL: `http://127.0.0.1:${runnerPort}`,
+    PUBLIC_BASE_URL: gw,
+    DLQ_FILE: path.join(work, "dead-letters.jsonl"),
+  });
+  start("runner", process.execPath, [path.join(runtime, "shim/src/runner.ts")], {
+    APPS_DIR: base.APPS_DIR,
+    RUNNER_PORT: String(runnerPort),
+    PLATFORM_URL: platformUrl,
+  });
+  for (const url of [`${platformUrl}/healthz`, `${gw}/healthz`]) {
+    const up = await waitFor(() => fetch(url).then((r) => r.ok).catch(() => false), Boolean, 15_000);
+    expect(up, `${url} did not come up; see ${logs}`);
+  }
+
+  const gwSecrets = JSON.parse(readFileSync(gatewaySecrets, "utf8")) as { internal_key: string; apps: Record<string, { client_secret: string }> };
+  const session = execFileSync(bin("gateway"), ["dev-session", mid], { cwd: work, env: { ...process.env, GATEWAY_SECRETS: gatewaySecrets }, encoding: "utf8" }).trim();
+  const configFile = path.join(storage, slug, mid, "config.json");
+  const readConfig = () => {
+    try {
+      return JSON.parse(readFileSync(configFile, "utf8")) as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+  };
+
+  const admin = async (route: string, body: unknown = {}, token: string | null = session) => {
+    const res = await fetch(`${gw}/${slug}/api/${route}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, body: (await res.json().catch(() => null)) as any };
+  };
+
+  const webhook = async (payload: object) => {
+    const raw = JSON.stringify(payload);
+    const sig = createHmac("sha256", gwSecrets.apps[slug].client_secret).update(raw).digest("hex");
+    const res = await fetch(`${gw}/${slug}/webhook`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-ratio-hmac-sha256": sig, "x-ratio-topic": "order.created", "x-ratio-merchant-id": mid, "x-ratio-event-id": randomUUID() },
+      body: raw,
+    });
+    return res.status;
+  };
+
+  const good = { enabled: true, message: "Local stack sale", backgroundColor: "#ff9900", textColor: "#000000" };
+
+  await check("install through GET /oauth/callback runs onInstall and publishes defaults", async () => {
+    const res = await fetch(`${gw}/${slug}/oauth/callback?code=local`);
+    expect(res.status === 200, `callback returned ${res.status}`);
+    const config = await waitFor(async () => readConfig(), (c) => c !== null);
+    expect(config && config.enabled === false, `config.json after install: ${JSON.stringify(config)}`);
+    return `config.json written, enabled ${config.enabled}`;
+  });
+
+  await check("admin route without a session is 401", async () => {
+    const r = await admin("getSettings", {}, null);
+    expect(r.status === 401, `got ${r.status}`);
+  });
+
+  await check("POST /api/getSettings returns the installed defaults", async () => {
+    const r = await admin("getSettings");
+    expect(r.status === 200 && r.body.enabled === false && typeof r.body.message === "string", `got ${r.status} ${JSON.stringify(r.body)}`);
+  });
+
+  await check("POST /api/saveSettings with bad input is 400 (HttpError)", async () => {
+    const r = await admin("saveSettings", { ...good, backgroundColor: "red" });
+    expect(r.status === 400, `got ${r.status} ${JSON.stringify(r.body)}`);
+    return r.body.message;
+  });
+
+  await check("POST /api/saveSettings saves and publishes config.json the widget can read", async () => {
+    const r = await admin("saveSettings", good);
+    expect(r.status === 200 && r.body.ok === true, `got ${r.status} ${JSON.stringify(r.body)}`);
+    const banner = parseConfig(readConfig());
+    expect(banner?.message === good.message, `widget parsed ${JSON.stringify(banner)}`);
+    const again = await admin("getSettings");
+    expect(again.body.message === good.message, "getSettings did not return the saved message");
+    return `widget would render "${banner.message}"`;
+  });
+
+  await check("signed webhook order.created is counted once, a repeat delivery is ignored", async () => {
+    expect((await webhook({ id: "1001", merchant_id: mid })) === 200, "first delivery not accepted");
+    const s = await waitFor(() => admin("getStats").then((r) => r.body), (b) => b?.orders === 1);
+    expect(s?.orders === 1, `stats after webhook: ${JSON.stringify(s)}`);
+    expect((await webhook({ id: "1001", merchant_id: mid })) === 200, "repeat delivery not accepted");
+    await sleep(1500);
+    const after = (await admin("getStats")).body;
+    expect(after.orders === 1, `repeat was counted: ${JSON.stringify(after)}`);
+  });
+
+  await check("POST /api/startExampleJob queues the job and the job runs", async () => {
+    const r = await admin("startExampleJob");
+    expect(r.status === 200 && r.body.queued === true, `got ${r.status} ${JSON.stringify(r.body)}`);
+    const s = await waitFor(() => admin("getStats").then((x) => x.body), (b) => Boolean(b?.lastJobAt));
+    expect(s?.lastJobAt, "job did not run");
+  });
+
+  await check("cron daily runs for every installed merchant", async () => {
+    const res = await fetch(`${gw}/internal/cron`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-internal-key": gwSecrets.internal_key },
+      body: JSON.stringify({ app: slug, name: "daily" }),
+    });
+    const body = (await res.json()) as { queued?: number };
+    expect(res.status === 202 && body.queued === 1, `cron returned ${res.status} ${JSON.stringify(body)}`);
+    const s = await waitFor(() => admin("getStats").then((x) => x.body), (b) => Boolean(b?.lastCronAt));
+    expect(s?.lastCronAt, "cron handler did not run");
+  });
+
+  await check("undeclared route is 404", async () => {
+    const r = await admin("exampleJob");
+    expect(r.status === 404, `got ${r.status}`);
+  });
+
+  await check("no dead letters", async () => {
+    expect(!existsSync(path.join(work, "dead-letters.jsonl")), "dead-letters.jsonl has entries");
+  });
+} catch (e) {
+  failed = true;
+  console.error(`stack error: ${(e as Error).message}`);
+} finally {
+  await teardown();
+}
+
+const bad = results.filter((r) => !r.ok);
+failed ||= bad.length > 0;
+console.log(`${results.length - bad.length}/${results.length} local stack checks passed`);
+if (failed || process.env.KEEP_STACK === "1") console.log(`logs kept in ${logs}`);
+else rmSync(work, { recursive: true, force: true });
+process.exit(failed ? 1 : 0);
