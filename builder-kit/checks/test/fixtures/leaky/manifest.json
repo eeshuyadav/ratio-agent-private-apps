@@ -1,0 +1,9 @@
+{
+  "slug": "leaky",
+  "name": "Leaky",
+  "tables": ["notes"],
+  "routes": { "save": { "auth": "admin" }, "Bad Route": { "auth": "everyone" } },
+  "cron": { "nightly": { "schedule": "0 3 * * *", "handler": "nightly" } },
+  "fetch": ["10.0.0.5", "api.example.com"],
+  "limits": { "timeoutMs": 120000 }
+}

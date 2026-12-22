@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "builder-kit/protocol/turn-input.schema.json",
+  "title": "What the A2A server hands the Builder at the start of a turn",
+  "type": "object",
+  "required": ["task_id", "turn_id", "app", "mid", "kind"],
+  "properties": {
+    "task_id": { "type": "string" },
+    "turn_id": { "type": "string" },
+    "app": { "type": "string" },
+    "mid": { "type": "string" },
+    "kind": { "enum": ["message", "answer", "signed_action", "event", "continue"] },
+    "text": { "type": "string" },
+    "answer": {
+      "type": "object",
+      "required": ["question_id"],
+      "properties": {
+        "question_id": { "type": "string" },
+        "option_id": { "type": "string" },
+        "free_text": { "type": "string" }
+      }
+    },
+    "signed_action": {
+      "type": "object",
+      "required": ["action", "action_id", "verified"],
+      "properties": {
+        "action": { "enum": ["approve_plan", "request_changes", "confirm_publish", "not_now", "cancel"] },
+        "action_id": { "type": "string" },
+        "plan_hash": { "type": "string" },
+        "release_hash": { "type": "string" },
+        "verified": { "type": "boolean" }
+      }
+    },
+    "event": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "enum": ["publish_result", "install_result", "runtime_alert"] },
+        "ok": { "type": "boolean" },
+        "detail": { "type": "string" }
+      }
+    }
+  }
+}

@@ -1,0 +1,202 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "builder-kit/protocol/messages.schema.json",
+  "title": "Builder outgoing message (exactly one per turn)",
+  "oneOf": [
+    { "$ref": "#/$defs/question" },
+    { "$ref": "#/$defs/plan_card" },
+    { "$ref": "#/$defs/progress" },
+    { "$ref": "#/$defs/preview" },
+    { "$ref": "#/$defs/test_report" },
+    { "$ref": "#/$defs/publish_card" },
+    { "$ref": "#/$defs/install_ready" },
+    { "$ref": "#/$defs/done" },
+    { "$ref": "#/$defs/problem" }
+  ],
+  "$defs": {
+    "envelope": {
+      "type": "object",
+      "required": ["type", "task_id", "app", "turn_id", "phase", "text"],
+      "properties": {
+        "type": { "type": "string" },
+        "task_id": { "type": "string" },
+        "app": { "type": "string" },
+        "turn_id": { "type": "string" },
+        "phase": { "type": "string", "enum": ["intake", "discovery", "plan", "build", "review", "test", "publish_confirm", "publishing", "live", "closed"] },
+        "text": { "type": "string", "maxLength": 600 }
+      }
+    },
+    "option": {
+      "type": "object",
+      "required": ["id", "label"],
+      "properties": {
+        "id": { "type": "string" },
+        "label": { "type": "string", "maxLength": 60 },
+        "detail": { "type": "string", "maxLength": 160 }
+      }
+    },
+    "question": {
+      "allOf": [{ "$ref": "#/$defs/envelope" }],
+      "required": ["type", "question_id", "options", "allow_free_text"],
+      "properties": {
+        "type": { "const": "question" },
+        "question_id": { "type": "string" },
+        "why": { "type": "string", "maxLength": 200 },
+        "options": { "type": "array", "minItems": 2, "maxItems": 5, "items": { "$ref": "#/$defs/option" } },
+        "allow_free_text": { "type": "boolean" },
+        "default_option_id": { "type": "string" },
+        "step": {
+          "type": "object",
+          "required": ["index", "of_estimate"],
+          "properties": { "index": { "type": "integer", "minimum": 1 }, "of_estimate": { "type": "integer", "minimum": 1 } }
+        }
+      }
+    },
+    "plan_card": {
+      "allOf": [{ "$ref": "#/$defs/envelope" }],
+      "required": ["type", "plan_hash", "card", "actions"],
+      "properties": {
+        "type": { "const": "plan_card" },
+        "plan_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "card": {
+          "type": "object",
+          "required": ["title", "problem", "shoppers_see", "merchant_controls", "data", "will_not", "acceptance"],
+          "properties": {
+            "title": { "type": "string", "maxLength": 60 },
+            "problem": { "type": "string", "maxLength": 300 },
+            "shoppers_see": { "type": "array", "items": { "type": "string" } },
+            "merchant_controls": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["setting", "label", "default"],
+                "properties": { "setting": { "type": "string" }, "label": { "type": "string" }, "default": {} }
+              }
+            },
+            "data": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["what", "access", "source"],
+                "properties": {
+                  "what": { "type": "string" },
+                  "access": { "type": "string", "enum": ["read", "create", "change", "delete"] },
+                  "source": { "type": "string", "enum": ["app", "ratio", "external"] },
+                  "scope": { "type": "string" }
+                }
+              }
+            },
+            "will_not": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+            "acceptance": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["id", "text"],
+                "properties": { "id": { "type": "string", "pattern": "^AC[0-9]+$" }, "text": { "type": "string" } }
+              }
+            },
+            "limits_note": { "type": "string" }
+          }
+        },
+        "actions": { "type": "array", "items": { "enum": ["approve_plan", "request_changes"] } }
+      }
+    },
+    "progress": {
+      "allOf": [{ "$ref": "#/$defs/envelope" }],
+      "required": ["type", "step", "done", "next"],
+      "properties": {
+        "type": { "const": "progress" },
+        "step": { "type": "string" },
+        "done": { "type": "array", "items": { "type": "string" } },
+        "next": { "type": "string" },
+        "percent": { "type": "integer", "minimum": 0, "maximum": 100 }
+      }
+    },
+    "preview": {
+      "allOf": [{ "$ref": "#/$defs/envelope" }],
+      "required": ["type", "url", "what_to_look_at"],
+      "properties": {
+        "type": { "const": "preview" },
+        "url": { "type": "string" },
+        "screenshots": {
+          "type": "array",
+          "items": { "type": "object", "required": ["label", "url"], "properties": { "label": { "type": "string" }, "url": { "type": "string" } } }
+        },
+        "what_to_look_at": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "test_report": {
+      "allOf": [{ "$ref": "#/$defs/envelope" }],
+      "required": ["type", "report_id", "passed", "store", "results", "checks"],
+      "properties": {
+        "type": { "const": "test_report" },
+        "report_id": { "type": "string" },
+        "passed": { "type": "boolean" },
+        "store": { "type": "string" },
+        "results": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["acceptance_id", "status", "evidence"],
+            "properties": {
+              "acceptance_id": { "type": "string" },
+              "status": { "enum": ["pass", "fail", "skip"] },
+              "evidence": { "type": "string" },
+              "screenshot": { "type": "string" }
+            }
+          }
+        },
+        "checks": {
+          "type": "object",
+          "required": ["static", "bundle"],
+          "properties": { "static": { "enum": ["pass", "fail"] }, "bundle": { "enum": ["pass", "fail"] } }
+        }
+      }
+    },
+    "publish_card": {
+      "allOf": [{ "$ref": "#/$defs/envelope" }],
+      "required": ["type", "release_hash", "version", "changes", "test_report_id", "actions"],
+      "properties": {
+        "type": { "const": "publish_card" },
+        "release_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "version": { "type": "string" },
+        "changes": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "test_report_id": { "type": "string" },
+        "visible_to": { "const": "this_store_only" },
+        "actions": { "type": "array", "items": { "enum": ["confirm_publish", "not_now"] } }
+      }
+    },
+    "install_ready": {
+      "allOf": [{ "$ref": "#/$defs/envelope" }],
+      "required": ["type", "version", "install_url"],
+      "properties": {
+        "type": { "const": "install_ready" },
+        "version": { "type": "string" },
+        "install_url": { "type": "string" }
+      }
+    },
+    "done": {
+      "allOf": [{ "$ref": "#/$defs/envelope" }],
+      "required": ["type", "outcome"],
+      "properties": {
+        "type": { "const": "done" },
+        "outcome": { "enum": ["published", "updated", "settings_changed", "cancelled", "answered", "fixed"] },
+        "version": { "type": "string" }
+      }
+    },
+    "problem": {
+      "allOf": [{ "$ref": "#/$defs/envelope" }],
+      "required": ["type", "code", "reason"],
+      "properties": {
+        "type": { "const": "problem" },
+        "code": { "enum": ["refused", "redirect", "over_limit", "stuck", "test_failed", "publish_failed", "runtime_error", "gate_mismatch"] },
+        "reason": { "type": "string", "maxLength": 300 },
+        "alternatives": { "type": "array", "items": { "type": "string" } },
+        "redirect_to": { "type": "string" },
+        "options": { "type": "array", "minItems": 2, "maxItems": 5, "items": { "$ref": "#/$defs/option" } }
+      }
+    }
+  }
+}

@@ -1,0 +1,1 @@
+{ "type": "progress", "task_id": "task_01", "app": "repeat-buyer-discount", "turn_id": "t3", "phase": "build", "text": "Settings screen is done. Building the cart note next.", "step": "S1 settings and admin", "done": ["Settings saved and checked", "Admin screen for every setting"], "next": "S2 cart note widget", "percent": 40 }

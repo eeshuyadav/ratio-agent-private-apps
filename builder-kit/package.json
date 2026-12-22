@@ -1,0 +1,16 @@
+{
+  "name": "ratio-builder-kit",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "check": "node checks/run.ts",
+    "test": "node --test checks/test/*.test.ts protocol/*.test.ts evals/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.6.0"
+  }
+}
