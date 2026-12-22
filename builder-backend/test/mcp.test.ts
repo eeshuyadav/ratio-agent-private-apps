@@ -73,9 +73,9 @@ test('emit_message validates against the contract and accepts exactly one messag
     const t = s.live('app_alpha', 'turn-1');
     s.registry.register(t);
     const c = await s.connect(s.token('app_alpha', 'turn-1'));
-    const bad = await c.callTool({ name: 'emit_message', arguments: { message: { ...PLAN, planHash: 'f'.repeat(64) } } });
+    const bad = await c.callTool({ name: 'emit_message', arguments: { message: { ...PLAN, title: '' } } });
     assert.equal(bad.isError, true);
-    assert.match(text(bad), /planHash/);
+    assert.match(text(bad), /title/);
     const unknown = await c.callTool({ name: 'emit_message', arguments: { message: { kind: 'question', text: 'x' } } });
     assert.equal(unknown.isError, true);
     assert.equal(t.message, null);
