@@ -1,14 +1,45 @@
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
-export interface Doc {
-  [key: string]: Json;
+export interface Item {
+  v?: number;
+  [field: string]: Json | undefined;
 }
 
-export interface Table {
-  get(id: string): Promise<Doc | null>;
-  put(data: Doc, id?: string): Promise<{ id: string }>;
-  list(options?: { limit?: number; after?: string }): Promise<{ items: { id: string; data: Doc }[]; next: string | null }>;
-  delete(id: string): Promise<{ deleted: boolean }>;
+export type Stored<T extends Item = Item> = T & { v: number };
+
+export type Keys = Record<string, string | number>;
+
+export type PutCondition = { ifNotExists: true } | { ifVersion: number };
+
+export interface QueryOptions {
+  keys?: Keys;
+  index?: "GSI1";
+  skPrefix?: string;
+  skBetween?: [string, string];
+  limit?: number;
+  after?: string | null;
+  desc?: boolean;
+}
+
+export interface Entity<T extends Item = Item> {
+  get(keys?: Keys): Promise<Stored<T> | null>;
+  put(item: T, options?: PutCondition): Promise<{ ok: boolean }>;
+  putIf(item: T, condition: PutCondition): Promise<{ ok: boolean }>;
+  query(options?: QueryOptions): Promise<{ items: Stored<T>[]; next: string | null }>;
+  delete(keys?: Keys): Promise<{ deleted: boolean }>;
+  increment(keys: Keys, field: string, by?: number): Promise<{ value: number }>;
+}
+
+export interface EntityDef {
+  pk: string;
+  sk: string;
+  gsi1pk?: string;
+  gsi1sk?: string;
+  ttlDays?: number;
+}
+
+export interface DataBlock {
+  entities: Record<string, EntityDef>;
 }
 
 export interface FetchResult {
@@ -34,7 +65,7 @@ export interface Ctx {
   app: string;
   mid: string;
   requestId: string;
-  db: Record<string, Table>;
+  db: Record<string, Entity>;
   storefront: { publishConfig(config: Json): Promise<{ ok: boolean; path: string }> };
   queue: { enqueue(job: string, data?: Json): Promise<{ queued: boolean }> };
   fetch(url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }): Promise<FetchResult>;
@@ -45,7 +76,7 @@ export interface Ctx {
 export interface Manifest {
   slug: string;
   name: string;
-  tables?: string[];
+  data?: DataBlock;
   routes?: Record<string, { auth: "admin" | "public" }>;
   webhooks?: Record<string, string>;
   jobs?: Record<string, string>;

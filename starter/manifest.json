@@ -1,23 +1,55 @@
 {
   "slug": "starter",
   "name": "Starter App",
-  "tables": ["settings", "stats", "seen_events"],
+  "data": {
+    "entities": {
+      "Settings": {
+        "pk": "SETTINGS",
+        "sk": "MAIN"
+      },
+      "Stats": {
+        "pk": "STATS",
+        "sk": "{name}"
+      },
+      "SeenEvent": {
+        "pk": "EVT#{eventId}",
+        "sk": "SEEN",
+        "ttlDays": 7
+      }
+    }
+  },
   "routes": {
-    "getSettings": { "auth": "admin" },
-    "saveSettings": { "auth": "admin" },
-    "getStats": { "auth": "admin" },
-    "startExampleJob": { "auth": "admin" }
+    "getSettings": {
+      "auth": "admin"
+    },
+    "saveSettings": {
+      "auth": "admin"
+    },
+    "getStats": {
+      "auth": "admin"
+    },
+    "startExampleJob": {
+      "auth": "admin"
+    }
   },
   "webhooks": {
-    "order.created": "exampleOrderWebhook"
+    "orders/create": "exampleOrderWebhook"
   },
   "jobs": {
     "example": "exampleJob"
   },
   "cron": {
-    "daily": { "schedule": "cron(0 3 * * ? *)", "handler": "exampleDailyCron" }
+    "daily": {
+      "schedule": "cron(0 3 * * ? *)",
+      "handler": "exampleDailyCron"
+    }
   },
   "onInstall": "onInstall",
   "fetch": [],
-  "limits": { "concurrency": 10, "rps": 20, "timeoutMs": 10000, "memoryMb": 256 }
+  "limits": {
+    "concurrency": 10,
+    "rps": 20,
+    "timeoutMs": 10000,
+    "memoryMb": 256
+  }
 }

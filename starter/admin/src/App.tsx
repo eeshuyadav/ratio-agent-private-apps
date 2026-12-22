@@ -1,18 +1,33 @@
-import { Layout, Result, Tabs, Typography } from "@primathonos/orion";
+import { Layout, Result, Spin, Tabs, Typography } from "@primathonos/orion";
 import { useEffect, useState } from "react";
 import { MOCK } from "./api.ts";
 import { SCREENS } from "./screens/index.ts";
-import { listenForSession, readSession } from "./session.ts";
+import { type SessionState, startSession } from "./session.ts";
+
+const REFUSALS: Record<string, string> = {
+  signed_out: "Your dashboard session has ended. Sign in again and reopen this app.",
+  no_access: "Your account does not have access to this app.",
+  not_installed: "This app is not installed on this store.",
+  not_embedded: "Open this app from your GoKwik merchant dashboard.",
+};
 
 export function App() {
-  const [token, setToken] = useState<string | null>(() => (MOCK ? "mock" : readSession()));
+  const [session, setSession] = useState<SessionState>({ status: "waiting" });
 
-  useEffect(() => (MOCK ? undefined : listenForSession(setToken)), []);
+  useEffect(() => startSession(setSession), []);
 
-  if (!token) {
+  if (session.status === "waiting") {
     return (
       <Layout style={{ minHeight: "100vh", alignItems: "center", justifyContent: "center", background: "#fafafa" }}>
-        <Result status="403" title="No dashboard session" subTitle="Open this app from your GoKwik merchant dashboard." />
+        <Spin />
+      </Layout>
+    );
+  }
+
+  if (session.status === "error") {
+    return (
+      <Layout style={{ minHeight: "100vh", alignItems: "center", justifyContent: "center", background: "#fafafa" }}>
+        <Result status="403" title="No dashboard session" subTitle={REFUSALS[session.reason] ?? "Could not start a dashboard session. Reload the page and try again."} />
       </Layout>
     );
   }

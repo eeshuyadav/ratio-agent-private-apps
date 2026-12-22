@@ -1,6 +1,6 @@
 # Code patterns
 
-Reference implementation: `runtime/apps/promobar/app.ts`. Target-shape
+Reference implementation: `runtime/apps/promobar/app.ts`. Another entity
 example: `builder-kit/checks/test/fixtures/winback-target/`.
 
 ## Settings
@@ -12,16 +12,17 @@ export async function saveSettings(ctx: Ctx, body: unknown) {
   return { ok: true, settings };
 }
 ```
-Now shape: `ctx.db.app_settings.put(settings, "main")`.
 
 ## Idempotent webhook
-Target: `putIf({v: 1, eventId}, {ifNotExists: true})` on `Seen`, return early
-when `ok` is false. Now: store the last processed event ids in one document
-(bounded list of 200) and skip known ids.
+`putIf({v: 1, eventId}, {ifNotExists: true})` on `SeenEvent` (`ttlDays: 7`),
+return early when `ok` is false. The handler sees only the body: build the id
+from the topic and a stable payload id (`order:<id>`). Topics that fire many
+times per record need the updated-at or version in the id. Ratio expects a 200
+within 5 s and retries up to 5 times; the gateway already acks at once, so
+keep the handler short and move heavy work to a job.
 
 ## Counters
-Target: `ctx.db.Count.increment({day}, "n", 1)`. Now: get-then-put; record
-in DECISIONS.md that counts may undercount under concurrency.
+`ctx.db.Count.increment({day}, "n", 1)`; never get-then-put.
 
 ## Errors
 `throw new HttpError(400, "Discount must be 1 to 90 percent")`. Shop

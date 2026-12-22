@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Scopes: only the verified Ratio names in `checks/rules.json` `ratioScopes`; `read_inventory`, `write_inventory`, `read_fulfillments`, `read_returns` removed; new blocking rule `scopes.known`.
+- Webhooks: `resource/action` topics (blocking rule `webhooks.format`), verified list in `webhookTopics` with a warning rule `webhooks.topic`; `customers/*` may not be delivered, `app/uninstalled` is unofficial.
+- Webhook delivery: Ratio wants a 200 within 5 s and retries up to 5 times; `x-gokwik-signature` signing; idempotent handlers, heavy work in jobs.
+- Data: the runtime's DynamoDB entities are now the only shape; `data.*` checks run in now mode and match the runtime's validation; `tables` is rejected.
+- Starter admin uses the dashboard's APP_BRIDGE session token.
+
 ## 0.2.0 2026-12-23
 
 - Protocol follows the shared `contract/`: A2A message kinds and camelCase fields, turn input from the A2A engine, STATE.json from `builder-memory` with a `work` block for gates, slices and attempts.

@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const { cases } = JSON.parse(readFileSync(path.join(here, "cases.json"), "utf8"));
+const { ratioScopes } = JSON.parse(readFileSync(path.join(here, "../checks/rules.json"), "utf8"));
 
 test("15 to 25 cases with unique ids", () => {
   assert.ok(cases.length >= 15 && cases.length <= 25);
@@ -31,4 +32,8 @@ test("refusals cite an AGENTS.md section 8 rule and change cases reference a liv
     if (c.expect.class === "refuse") assert.match(c.expect.rule, /^8\.\d$/, c.id);
     if (c.kind !== "new") assert.ok(cases.some((o: any) => o.id === c.live_app), c.id);
   }
+});
+
+test("expected scopes are verified Ratio scopes", () => {
+  for (const c of cases) for (const s of c.expect.scopes ?? []) assert.ok(ratioScopes.includes(s), `${c.id}: ${s}`);
 });

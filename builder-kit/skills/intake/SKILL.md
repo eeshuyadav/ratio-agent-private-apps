@@ -16,11 +16,13 @@ description: Restates a merchant's app request in one sentence, checks it agains
    when. No technology words ("Lambda", "DynamoDB", "webhook").
 2. Classify against `reference/fit-matrix.md`, top to bottom, first match wins:
    `refuse`, `redirect`, `over_limit`, `fit`.
-3. List the Ratio scopes the idea needs (fit matrix, scopes table). Unknown
-   capability: record it in DECISIONS.md as an open risk and continue; do
-   not invent an API.
-4. Read `docs/runtime-status.md`: data is `tables` until the DynamoDB row
-   says implemented.
+3. List the Ratio scopes the idea needs (fit matrix, scopes table). Use only
+   verified names (`checks/rules.json` `ratioScopes`); there is no inventory,
+   returns or read-fulfilments scope. Unknown capability: record it in
+   DECISIONS.md as an open risk and continue; do not invent a scope or an API.
+   A trigger on `customers/*` may not be delivered and `app/uninstalled` is
+   not official: say so in the risk, never promise it.
+4. Read `docs/runtime-status.md` for what the runtime does today.
 5. Pick the slug: lowercase `[a-z0-9-]`, 2 to 31 chars, from the restated
    problem (`repeat-buyer-discount`).
 6. Write `updates.json`: `state.work.mode: "new"`, `state.phase:

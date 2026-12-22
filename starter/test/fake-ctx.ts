@@ -1,13 +1,14 @@
 import { readFileSync } from "node:fs";
-import type { Ctx, Doc, FetchResult, Json, RatioRequest, Table } from "../platform/index.ts";
+import type { Ctx, Entity, EntityDef, FetchResult, Item, Json, Keys, QueryOptions, RatioRequest, Stored } from "../platform/index.ts";
 
 const manifest = JSON.parse(readFileSync(new URL("../manifest.json", import.meta.url), "utf8")) as {
-  tables?: string[];
+  data?: { entities?: Record<string, EntityDef> };
   jobs?: Record<string, string>;
   fetch?: string[];
 };
 
-const ID = /^[A-Za-z0-9_.:-]{1,64}$/;
+const KEY_VALUE = /^[A-Za-z0-9_.:@+=-]{1,128}$/;
+const FIELD = /^[A-Za-z][A-Za-z0-9_]{0,39}$/;
 
 export class FakePlatformError extends Error {
   readonly status: number;
@@ -18,7 +19,7 @@ export class FakePlatformError extends Error {
 }
 
 export interface FakeCtx extends Ctx {
-  rows: Map<string, Map<string, Doc>>;
+  rows: Map<string, Map<string, Stored>>;
   published: Json[];
   enqueued: { job: string; data: Json }[];
   logs: { level: string; msg: string; data?: Record<string, unknown> }[];
@@ -30,41 +31,79 @@ export interface FakeOptions {
   ratio?: (req: RatioRequest) => { status: number; body: Json };
 }
 
+function render(template: string, values: Record<string, unknown>, where: string): string {
+  return template.replace(/\{([^}]*)\}/g, (_m, name: string) => {
+    const v = values[name];
+    const s = typeof v === "number" && Number.isInteger(v) ? String(v) : typeof v === "string" ? v : "";
+    if (!KEY_VALUE.test(s)) throw new FakePlatformError(400, `${where}: field ${name} must be a string or integer of 1 to 128 letters, digits or _-.:@+=`);
+    return s;
+  });
+}
+
+export const rowKey = (pk: string, sk: string) => `${pk}/${sk}`;
+
 export function fakeCtx(options: FakeOptions = {}): FakeCtx {
-  const rows = new Map<string, Map<string, Doc>>();
+  const rows = new Map<string, Map<string, Stored>>();
   const published: Json[] = [];
   const enqueued: { job: string; data: Json }[] = [];
   const logs: FakeCtx["logs"] = [];
-  const declared = new Set(manifest.tables ?? []);
+  const entities = manifest.data?.entities ?? {};
 
-  const table = (name: string): Table => {
-    if (!declared.has(name)) throw new FakePlatformError(404, `table ${name} is not declared in manifest.tables`);
-    const docs = rows.get(name) ?? new Map<string, Doc>();
-    rows.set(name, docs);
-    const checkId = (id: string) => {
-      if (!ID.test(id)) throw new FakePlatformError(400, "id must be 1 to 64 letters, digits or -_.:");
+  const entity = (name: string): Entity => {
+    const def = entities[name];
+    if (!def) throw new FakePlatformError(404, `entity ${name} is not declared in manifest data.entities`);
+    const items = rows.get(name) ?? new Map<string, Stored>();
+    rows.set(name, items);
+    const keyOf = (values: Record<string, unknown>) => rowKey(render(def.pk, values, `${name}.pk`), render(def.sk, values, `${name}.sk`));
+    const put = async (item: Item, cond?: { ifNotExists: true } | { ifVersion: number }) => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) throw new FakePlatformError(400, "item must be a JSON object");
+      const v = item.v ?? 1;
+      if (!Number.isInteger(v) || v < 0) throw new FakePlatformError(400, "v must be an integer from 0");
+      if (JSON.stringify(item).length > 64 * 1024) throw new FakePlatformError(413, "item above 64 KB");
+      const key = keyOf(item);
+      const existing = items.get(key);
+      if (cond && "ifNotExists" in cond && existing) return { ok: false };
+      if (cond && "ifVersion" in cond && existing?.v !== cond.ifVersion) return { ok: false };
+      items.set(key, structuredClone({ ...item, v }) as Stored);
+      return { ok: true };
     };
     return {
-      get: async (id) => {
-        checkId(id);
-        const doc = docs.get(id);
-        return doc ? structuredClone(doc) : null;
+      get: async (keys: Keys = {}) => {
+        const found = items.get(keyOf(keys));
+        return found ? structuredClone(found) : null;
       },
-      put: async (data, id) => {
-        const key = id ?? crypto.randomUUID();
-        checkId(key);
-        if (!data || typeof data !== "object" || Array.isArray(data)) throw new FakePlatformError(400, "data must be a JSON object");
-        if (JSON.stringify(data).length > 64 * 1024) throw new FakePlatformError(400, "document above 64 KB");
-        docs.set(key, structuredClone(data));
-        return { id: key };
+      put,
+      putIf: (item, cond) => put(item, cond),
+      query: async (q: QueryOptions = {}) => {
+        const index = q.index === "GSI1";
+        if (index && !def.gsi1pk) throw new FakePlatformError(400, `${name} has no GSI1`);
+        const pkT = index ? (def.gsi1pk as string) : def.pk;
+        const skT = index ? (def.gsi1sk as string) : def.sk;
+        const pk = render(pkT, q.keys ?? {}, `${name}.pk`);
+        const limit = Math.min(Math.max(q.limit ?? 50, 1), 100);
+        const matched = [...items.values()]
+          .map((item) => ({ item, pk: render(pkT, item, name), sk: render(skT, item, name) }))
+          .filter((r) => r.pk === pk)
+          .filter((r) => (q.skPrefix ? r.sk.startsWith(q.skPrefix) : true))
+          .filter((r) => (q.skBetween ? r.sk >= q.skBetween[0] && r.sk <= q.skBetween[1] : true))
+          .sort((a, b) => (a.sk < b.sk ? -1 : a.sk > b.sk ? 1 : 0));
+        if (q.desc) matched.reverse();
+        const start = q.after ? matched.findIndex((r) => r.sk === q.after) + 1 : 0;
+        const page = matched.slice(start, start + limit);
+        const next = start + limit < matched.length ? (page.at(-1)?.sk ?? null) : null;
+        return { items: page.map((r) => structuredClone(r.item)), next };
       },
-      list: async (opts) => {
-        const limit = Math.min(Math.max(opts?.limit ?? 50, 1), 100);
-        const ids = [...docs.keys()].sort().filter((k) => k > (opts?.after ?? ""));
-        const page = ids.slice(0, limit);
-        return { items: page.map((id) => ({ id, data: structuredClone(docs.get(id) as Doc) })), next: ids.length > limit ? (page.at(-1) ?? null) : null };
+      delete: async (keys: Keys = {}) => ({ deleted: items.delete(keyOf(keys)) }),
+      increment: async (keys: Keys, field: string, by = 1) => {
+        if (!FIELD.test(field) || field === "v") throw new FakePlatformError(400, `invalid field ${field}`);
+        const key = keyOf(keys);
+        const current = items.get(key) ?? ({ ...keys, v: 1 } as Stored);
+        const before = current[field] ?? 0;
+        if (typeof before !== "number") throw new FakePlatformError(400, `${field} is not a number on this item`);
+        const value = before + by;
+        items.set(key, { ...current, [field]: value });
+        return { value };
       },
-      delete: async (id) => ({ deleted: docs.delete(id) }),
     };
   };
 
@@ -76,7 +115,7 @@ export function fakeCtx(options: FakeOptions = {}): FakeCtx {
     app: "test",
     mid: options.mid ?? "testmid",
     requestId: "test-request",
-    db: new Proxy({} as Record<string, Table>, { get: (_t, prop) => (typeof prop === "string" ? table(prop) : undefined) }),
+    db: new Proxy({} as Record<string, Entity>, { get: (_t, prop) => (typeof prop === "string" ? entity(prop) : undefined) }),
     storefront: {
       publishConfig: async (config: Json) => {
         published.push(structuredClone(config));

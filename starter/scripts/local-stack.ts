@@ -1,5 +1,5 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { createServer as createHttpServer, type Server } from "node:http";
 import { createServer as createNetServer } from "node:net";
@@ -96,7 +96,7 @@ try {
   const platformUrl = `http://127.0.0.1:${platformPort}`;
   const gw = `http://127.0.0.1:${gatewayPort}`;
   const { slug } = stageBackend(path.join(work, "apps"), path.join(runtime, "shim/src/shim.ts"));
-  console.log(`staged ${slug} in ${work}; mysql :${dbPort}, platform :${platformPort}, gateway :${gatewayPort}, runner :${runnerPort}`);
+  console.log(`staged ${slug} in ${work}; dynamodb local :${dbPort}, platform :${platformPort}, gateway :${gatewayPort}, runner :${runnerPort}`);
 
   const stubAccess = "local-access";
   const stubRefresh = "local-refresh";
@@ -110,25 +110,24 @@ try {
   });
   await new Promise<void>((r) => fakeRatio?.listen(ratioPort, "127.0.0.1", () => r()));
 
-  const dbRoot = randomBytes(18).toString("hex");
   container = `starter-stack-${Date.now().toString(36)}`;
   execFileSync(
     "docker",
-    ["run", "-d", "--rm", "--name", container, "-e", "MYSQL_ROOT_PASSWORD", "-p", `127.0.0.1:${dbPort}:3306`, process.env.MYSQL_IMAGE ?? "mysql:9.7.0"],
-    { env: { ...process.env, MYSQL_ROOT_PASSWORD: dbRoot }, stdio: "ignore" },
+    ["run", "-d", "--rm", "--name", container, "-p", `127.0.0.1:${dbPort}:8000`, process.env.DYNAMODB_IMAGE ?? "amazon/dynamodb-local:latest", "-jar", "DynamoDBLocal.jar", "-sharedDb", "-inMemory"],
+    { stdio: "ignore" },
   );
 
-  const base = { APPS_DIR: path.join(work, "apps"), DB_HOST: "127.0.0.1", DB_PORT: String(dbPort) };
+  const base = { APPS_DIR: path.join(work, "apps"), DYNAMODB_ENDPOINT: `http://127.0.0.1:${dbPort}`, AWS_REGION: "us-east-1" };
   execFileSync(bin("platform-api"), ["dev-secrets", secretsDir], { cwd: work, env: { ...process.env, ...base }, stdio: "ignore" });
   const platformSecrets = path.join(secretsDir, "platform-secrets.json");
   const gatewaySecrets = path.join(secretsDir, "gateway-secrets.json");
 
   let provisioned = false;
-  for (let i = 0; i < 60 && !provisioned; i++) {
+  for (let i = 0; i < 30 && !provisioned; i++) {
     try {
       execFileSync(bin("platform-api"), ["provision"], {
         cwd: work,
-        env: { ...process.env, ...base, PLATFORM_SECRETS: platformSecrets, ADMIN_DB_URL: `mysql://root:${dbRoot}@127.0.0.1:${dbPort}/mysql` },
+        env: { ...process.env, ...base, PLATFORM_SECRETS: platformSecrets },
         stdio: "ignore",
       });
       provisioned = true;
@@ -136,8 +135,8 @@ try {
       await sleep(2000);
     }
   }
-  expect(provisioned, "MySQL did not come up for provisioning within 120 s");
-  console.log("mysql provisioned");
+  expect(provisioned, "DynamoDB Local did not come up for provisioning within 60 s");
+  console.log("dynamodb tables provisioned");
 
   start("platform", bin("platform-api"), [], {
     ...base,
@@ -188,10 +187,11 @@ try {
 
   const webhook = async (payload: object) => {
     const raw = JSON.stringify(payload);
-    const sig = createHmac("sha256", gwSecrets.apps[slug].client_secret).update(raw).digest("hex");
+    const t = Math.floor(Date.now() / 1000);
+    const sig = createHmac("sha256", gwSecrets.apps[slug].client_secret).update(`${t}.${raw}`).digest("hex");
     const res = await fetch(`${gw}/${slug}/webhook`, {
       method: "POST",
-      headers: { "content-type": "application/json", "x-ratio-hmac-sha256": sig, "x-ratio-topic": "order.created", "x-ratio-merchant-id": mid, "x-ratio-event-id": randomUUID() },
+      headers: { "content-type": "application/json", "x-gokwik-signature": `t=${t},v1=${sig}` },
       body: raw,
     });
     return res.status;
@@ -233,11 +233,11 @@ try {
     return `widget would render "${banner.message}"`;
   });
 
-  await check("signed webhook order.created is counted once, a repeat delivery is ignored", async () => {
-    expect((await webhook({ id: "1001", merchant_id: mid })) === 200, "first delivery not accepted");
+  await check("signed webhook orders/create is counted once, a repeat delivery is ignored", async () => {
+    expect((await webhook({ event_type: "orders/create", merchant_id: mid, id: "1001" })) === 200, "first delivery not accepted");
     const s = await waitFor(() => admin("getStats").then((r) => r.body), (b) => b?.orders === 1);
     expect(s?.orders === 1, `stats after webhook: ${JSON.stringify(s)}`);
-    expect((await webhook({ id: "1001", merchant_id: mid })) === 200, "repeat delivery not accepted");
+    expect((await webhook({ eventType: "orders/create", storeId: mid, data: { id: "1001" } })) === 200, "repeat delivery not accepted");
     await sleep(1500);
     const after = (await admin("getStats")).body;
     expect(after.orders === 1, `repeat was counted: ${JSON.stringify(after)}`);

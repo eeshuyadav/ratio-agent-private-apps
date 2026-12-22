@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 export const starterRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const BACKEND_ENTRIES = ["manifest.json", "app.ts", "src", "platform"];
 
-export function readManifest(): { slug: string; name: string; tables?: string[] } {
+export function readManifest(): { slug: string; name: string } {
   return JSON.parse(readFileSync(path.join(starterRoot, "manifest.json"), "utf8"));
 }
 

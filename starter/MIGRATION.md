@@ -1,6 +1,6 @@
 # Switch to one DynamoDB table per app
 
-Status: **target, not in the runtime yet.** Today `ctx.db.<table>` is a MySQL document table keyed by `(merchant_id, id)` with `get`, `put`, `list` and `delete`. The decided target is one DynamoDB table per app behind the Platform API, entities declared in a manifest `data` block, and `ctx.db.<Entity>` with `get`, `put`, `putIf`, `query`, `delete` and `increment`.
+Status: **done.** The runtime now gives each app one DynamoDB table behind the Platform API, entities declared in a manifest `data` block, and `ctx.db.<Entity>` with `get`, `put`, `putIf`, `query`, `delete` and `increment`. The starter follows the steps below; `put` and `putIf` return `{ ok }` and `increment` returns `{ value }`, which `src/data.ts` unwraps. This file is kept as the record of the switch.
 
 The starter is already shaped for it:
 

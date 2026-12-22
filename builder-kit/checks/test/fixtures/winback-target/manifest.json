@@ -2,28 +2,75 @@
   "slug": "winback-target",
   "name": "Win-back note",
   "data": {
-    "tier": "starter",
-    "indexes": ["GSI1"],
     "entities": {
-      "Settings": { "pk": "SETTINGS", "sk": "MAIN" },
-      "Shown": { "pk": "CUST#{customerId}", "sk": "SHOWN#{ts}", "gsi1pk": "DAY#{day}", "gsi1sk": "{ts}", "ttlDays": 90 },
-      "Count": { "pk": "COUNT#{day}", "sk": "SHOWN" },
-      "Seen": { "pk": "EVT#{eventId}", "sk": "SEEN", "ttlDays": 7 }
+      "Settings": {
+        "pk": "SETTINGS",
+        "sk": "MAIN"
+      },
+      "Shown": {
+        "pk": "CUST#{customerId}",
+        "sk": "SHOWN#{ts}",
+        "gsi1pk": "DAY#{day}",
+        "gsi1sk": "{ts}",
+        "ttlDays": 90
+      },
+      "Count": {
+        "pk": "COUNT#{day}",
+        "sk": "SHOWN"
+      },
+      "Seen": {
+        "pk": "EVT#{eventId}",
+        "sk": "SEEN",
+        "ttlDays": 7
+      }
     }
   },
   "settings": [
-    { "key": "active", "type": "boolean", "label": "Show the note", "default": false },
-    { "key": "message", "type": "string", "label": "Note text", "default": "Welcome back", "maxLength": 120 },
-    { "key": "minDaysAway", "type": "number", "label": "Days since last order", "default": 60, "min": 7, "max": 365 }
+    {
+      "key": "active",
+      "type": "boolean",
+      "label": "Show the note",
+      "default": false
+    },
+    {
+      "key": "message",
+      "type": "string",
+      "label": "Note text",
+      "default": "Welcome back",
+      "maxLength": 120
+    },
+    {
+      "key": "minDaysAway",
+      "type": "number",
+      "label": "Days since last order",
+      "default": 60,
+      "min": 7,
+      "max": 365
+    }
   ],
-  "scopes": ["read_orders"],
+  "scopes": [
+    "read_orders"
+  ],
   "routes": {
-    "getSettings": { "auth": "admin" },
-    "saveSettings": { "auth": "admin" },
-    "config": { "auth": "public" }
+    "getSettings": {
+      "auth": "admin"
+    },
+    "saveSettings": {
+      "auth": "admin"
+    },
+    "config": {
+      "auth": "public"
+    }
   },
-  "webhooks": { "order.created": "onOrderCreated" },
+  "webhooks": {
+    "orders/create": "onOrderCreated"
+  },
   "onInstall": "onInstall",
   "fetch": [],
-  "limits": { "concurrency": 10, "rps": 20, "timeoutMs": 10000, "memoryMb": 256 }
+  "limits": {
+    "concurrency": 10,
+    "rps": 20,
+    "timeoutMs": 10000,
+    "memoryMb": 256
+  }
 }

@@ -18,7 +18,11 @@ description: Investigates a bug in a live app from the merchant's report or a ru
 1. Restate the symptom: what the merchant expected, what happened, where,
    when. If the report lacks the page or time, ask one `question` and stop.
 2. Read logs for the window: `handler failed` with error and stack, 429s,
-   504s, dead letters. Match against `reference/playbook.md`.
+   504s, dead letters, `duplicate webhook skipped`. Match against
+   `reference/playbook.md`. Webhooks: Ratio expects a 200 within 5 s and
+   retries up to 5 times; the gateway acks at once and runs the handler
+   async with 3 attempts, so a repeat or a dead letter points at a
+   non-idempotent or throwing handler.
 3. Reproduce on the sandbox store from the live release. No repro after 2
    attempts: write `problem`, `retrying: false`, `what` = what was checked,
    `next` = "Send me a screenshot, try again tomorrow, or roll back to

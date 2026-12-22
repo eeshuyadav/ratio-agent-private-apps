@@ -8,8 +8,9 @@
 | Settings | For each bounded setting: save an out-of-range value | 400 with a shop-language message shown in the UI |
 | Widget | With `active: true`: visit each page in the card's `shopperSees` | screenshot per page, desktop and mobile width |
 | Widget | With `active: false` | widget absent on every page |
-| Webhook | Send a signed test event per topic through the gateway (`POST /<app>/webhook`) | 200, handler log line, expected data change |
-| Webhook | Send the same event id twice | second is a duplicate, data changed once |
+| Webhook | Send a test event per topic through the gateway (`POST /<app>/webhook`), body `{"event_type": "<topic>", "merchant_id": "<mid>", ...}`, header `x-gokwik-signature: t=<unix>,v1=<HMAC-SHA256 of t.body>` | 200, handler log line, expected data change |
+| Webhook | Send the same event twice, once with a changed body (as a Ratio retry may) | data changed once |
+| Webhook | Make the handler throw once | gateway retries, data changed once, no dead letter |
 | Job | Trigger the admin route that enqueues it | job log line, result visible |
 | Cron | Call `POST /internal/cron` for the schedule name | handler ran once for the sandbox merchant |
 | Isolation | Call an admin route as a second sandbox merchant | sees only its own data |

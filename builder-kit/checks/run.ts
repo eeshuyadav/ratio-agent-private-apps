@@ -20,6 +20,8 @@ interface RuleFile {
   allowedPackages: string[];
   maxSourceBytes: number;
   maxSettings: number;
+  ratioScopes: string[];
+  webhookTopics: { verified: string[]; catalogOnly: string[]; unofficial: string[] };
   rules: Rule[];
 }
 
@@ -51,7 +53,7 @@ const SKIP_DIRS = new Set(["node_modules", "dist", ".git", ".builder"]);
 export const NON_BACKEND_DIRS = new Set(["admin", "widget", "scripts", "test", "build", "platform"]);
 const DATA_FILE = "src/data.ts";
 const SETTING_TYPES = new Set(["string", "number", "boolean", "color", "enum", "date", "list"]);
-const ENTITY_KEYS = new Set(["pk", "sk", "ttlDays"]);
+const ENTITY_KEYS = new Set(["pk", "sk", "gsi1pk", "gsi1sk", "ttlDays"]);
 const BUILTINS = new Set(builtinModules.map((m) => m.replace(/^node:/, "")));
 
 const SECRET_PATTERNS: [string, RegExp][] = [
@@ -104,7 +106,13 @@ export function validHandler(s: unknown): boolean {
   return typeof s === "string" && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(s);
 }
 export function validTemplate(s: unknown): boolean {
-  return typeof s === "string" && s.length > 0 && s.length <= 200 && /^(?:[A-Z0-9_]+|\{[a-z][A-Za-z0-9]*\}|#)+$/.test(s) && !/\{(mid|merchantId)\}/.test(s);
+  if (typeof s !== "string" || s.length < 1 || s.length > 200) return false;
+  if (!/^(?:[A-Za-z0-9#_.:-]+|\{[A-Za-z][A-Za-z0-9_]{0,39}\})+$/.test(s)) return false;
+  if (/\}\{/.test(s) || /\{(v|mid|merchantId)\}/.test(s)) return false;
+  return true;
+}
+export function validTopic(s: unknown): boolean {
+  return typeof s === "string" && /^[a-z_]{1,40}\/[a-z_]{1,40}$/.test(s);
 }
 
 function declaredHandlers(m: any): string[] {
@@ -192,20 +200,24 @@ export function checkApp(appDir: string, opts: { mode?: Mode } = {}): Result {
   const code = new Map(sources.map((f) => [f, readFileSync(f, "utf8")]));
   const allCode = [...code.values()].map(stripComments).join("\n");
 
-  const tables = new Set<string>(Array.isArray(m?.tables) ? m.tables : []);
   const entities = new Set<string>(m?.data?.entities && typeof m.data.entities === "object" ? Object.keys(m.data.entities) : []);
 
   if (m) {
     if (!validSlug(m.slug)) add("manifest.slug", `slug ${JSON.stringify(m.slug)} is not 2 to 31 chars of [a-z0-9-] starting with a letter`, { file: "manifest.json" });
     else if (m.slug !== path.basename(dir)) add("manifest.slug", `slug ${m.slug} does not match folder ${path.basename(dir)}`, { file: "manifest.json" });
     if (typeof m.name !== "string" || !m.name.trim()) add("manifest.name", "name is missing", { file: "manifest.json" });
-    if (m.tables !== undefined && !Array.isArray(m.tables)) add("manifest.tables", "tables must be an array", { file: "manifest.json" });
-    for (const t of tables) if (!validIdent(t)) add("manifest.tables", `table name ${JSON.stringify(t)} is not a snake_case identifier`, { file: "manifest.json" });
     for (const [name, r] of Object.entries<any>(m.routes ?? {})) {
       if (r?.auth !== "admin" && r?.auth !== "public") add("manifest.routes", `route ${name} has auth ${JSON.stringify(r?.auth)}`, { file: "manifest.json" });
     }
     for (const h of declaredHandlers(m)) if (!validHandler(h)) add("manifest.handlers", `handler name ${JSON.stringify(h)} is invalid`, { file: "manifest.json" });
-    for (const topic of Object.keys(m.webhooks ?? {})) if (!topic.trim()) add("manifest.handlers", "webhook topic is empty", { file: "manifest.json" });
+    for (const topic of Object.keys(m.webhooks ?? {})) {
+      if (!topic.trim()) add("manifest.handlers", "webhook topic is empty", { file: "manifest.json" });
+      else if (!validTopic(topic)) add("webhooks.format", `webhook topic ${JSON.stringify(topic)} is not resource/action like orders/create`, { file: "manifest.json" });
+      else {
+        const problem = topicProblem(topic);
+        if (problem) add("webhooks.topic", problem, { file: "manifest.json" });
+      }
+    }
     for (const [name, c] of Object.entries<any>(m.cron ?? {})) {
       if (typeof c?.schedule !== "string" || !/^(cron|rate)\(.+\)$/.test(c.schedule)) add("manifest.cron", `cron ${name} schedule ${JSON.stringify(c?.schedule)} is not cron(...) or rate(...)`, { file: "manifest.json" });
     }
@@ -229,11 +241,9 @@ export function checkApp(appDir: string, opts: { mode?: Mode } = {}): Result {
       for (const e of exported) if (!declared.has(e)) add("handlers.unused", `export ${e} is not a declared handler`, { file: "app.ts" });
     }
 
-    if (m.data === undefined) add("data.block", m.tables !== undefined ? "manifest uses tables (MySQL documents) and has no data block" : "manifest has no data block", { file: "manifest.json" });
-    else {
-      checkData(m.data, add);
-      if (m.tables !== undefined) add("data.block", "manifest has both tables and data; drop tables", { file: "manifest.json" });
-    }
+    if (m.tables !== undefined) add("data.block", "manifest has a tables block, which the runtime rejects; use data.entities", { file: "manifest.json" });
+    if (m.data !== undefined) checkData(m.data, add);
+    else if (/\bctx\s*\.\s*db\b/.test(allCode)) add("data.block", "app uses ctx.db but the manifest has no data block", { file: "manifest.json" });
 
     checkSettings(m, add);
 
@@ -241,6 +251,9 @@ export function checkApp(appDir: string, opts: { mode?: Mode } = {}): Result {
     if (m.scopes !== undefined) {
       if (!Array.isArray(m.scopes) || m.scopes.some((s: unknown) => typeof s !== "string" || !/^(read|write)_[a-z_]+$/.test(s))) add("scopes.declared", "scopes must be an array like [\"read_orders\"]", { file: "manifest.json" });
     } else if (callsRatio) add("scopes.declared", "app calls ctx.ratio but manifest has no scopes", { file: "manifest.json" });
+    for (const s of Array.isArray(m.scopes) ? m.scopes : []) {
+      if (typeof s === "string" && !RULES.ratioScopes.includes(s)) add("scopes.known", `scope ${JSON.stringify(s)} is not a verified Ratio scope`, { file: "manifest.json" });
+    }
 
     const jobs = new Set(Object.keys(m.jobs ?? {}));
     for (const [file, raw] of code) {
@@ -260,10 +273,7 @@ export function checkApp(appDir: string, opts: { mode?: Mode } = {}): Result {
   }
 
   function checkDbName(name: string, file: string, line: number) {
-    const where = { file: rel(file), line };
-    if (mode === "target") {
-      if (!entities.has(name)) add("db.declared", `ctx.db.${name} is not an entity in data.entities`, where);
-    } else if (!tables.has(name) && !entities.has(name)) add("db.declared", `ctx.db.${JSON.stringify(name)} is not declared in manifest.tables`, where);
+    if (!entities.has(name)) add("db.declared", `ctx.db.${name} is not an entity in data.entities`, { file: rel(file), line });
   }
 
   for (const [file, raw] of code) {
@@ -307,37 +317,36 @@ export function checkApp(appDir: string, opts: { mode?: Mode } = {}): Result {
   return { app: path.basename(dir), mode, ok: !findings.some((f) => f.blocking), findings };
 }
 
+export function topicProblem(topic: string): string | null {
+  const t = RULES.webhookTopics;
+  if (t.verified.includes(topic)) return null;
+  if (t.catalogOnly.includes(topic)) return `topic ${topic} is in the catalog but may not be delivered yet`;
+  if (t.unofficial.includes(topic)) return `topic ${topic} is not in the official topic list; do not rely on it`;
+  if (topic.includes(".")) return `topic ${topic} uses dot form; Ratio topics are slash form like orders/create`;
+  return `topic ${topic} is not a verified Ratio topic`;
+}
+
 type Add = (rule: string, message: string, where?: { file?: string; line?: number }) => void;
 
 function checkData(data: any, add: Add) {
   const where = { file: "manifest.json" };
-  if (!data || typeof data !== "object") return add("data.block", "data must be an object", where);
-  if (typeof data.tier !== "string" || !data.tier) add("data.block", "data.tier is missing", where);
-  const indexes: string[] = Array.isArray(data.indexes) ? data.indexes : [];
-  if (data.indexes !== undefined && !Array.isArray(data.indexes)) add("data.entities", "data.indexes must be an array", where);
-  for (const ix of indexes) if (!/^GSI[1-5]$/.test(ix)) add("data.entities", `index ${JSON.stringify(ix)} must be GSI1 to GSI5`, where);
+  if (!data || typeof data !== "object" || Array.isArray(data)) return add("data.block", "data must be an object", where);
+  const extra = Object.keys(data).filter((k) => k !== "entities");
+  if (extra.length) add("data.block", `data has unknown keys ${extra.join(", ")}; only entities is allowed`, where);
   const entities = data.entities;
-  if (!entities || typeof entities !== "object" || !Object.keys(entities).length) return add("data.block", "data.entities is empty", where);
+  if (!entities || typeof entities !== "object" || Array.isArray(entities) || !Object.keys(entities).length) return add("data.block", "data.entities is empty", where);
+  if (Object.keys(entities).length > 50) add("data.entities", "more than 50 entities", where);
   for (const [name, e] of Object.entries<any>(entities)) {
     if (!/^[A-Z][A-Za-z0-9]{0,39}$/.test(name)) add("data.entities", `entity ${name} must be PascalCase`, where);
     if (!e || typeof e !== "object") {
       add("data.entities", `entity ${name} must be an object`, where);
       continue;
     }
+    for (const k of Object.keys(e)) if (!ENTITY_KEYS.has(k)) add("data.entities", `${name}.${k} is not a known entity field`, where);
     for (const k of ["pk", "sk"]) if (!validTemplate(e[k])) add("data.entities", `${name}.${k} ${JSON.stringify(e[k])} is not a key template like RULE#{ruleId}`, where);
-    const gsis = new Map<string, Set<string>>();
-    for (const [k, v] of Object.entries(e)) {
-      const g = /^gsi([1-5])(pk|sk)$/.exec(k);
-      if (g) {
-        if (!indexes.includes(`GSI${g[1]}`)) add("data.entities", `${name}.${k} uses GSI${g[1]}, which data.indexes does not declare`, where);
-        if (!validTemplate(v)) add("data.entities", `${name}.${k} ${JSON.stringify(v)} is not a key template`, where);
-        const set = gsis.get(g[1]) ?? new Set<string>();
-        set.add(g[2]);
-        gsis.set(g[1], set);
-      } else if (!ENTITY_KEYS.has(k)) add("data.entities", `${name}.${k} is not a known entity field`, where);
-    }
-    for (const [n, set] of gsis) if (set.size !== 2) add("data.entities", `${name} needs both gsi${n}pk and gsi${n}sk`, where);
-    if (e.ttlDays !== undefined && !(Number.isInteger(e.ttlDays) && e.ttlDays >= 1 && e.ttlDays <= 365)) add("data.entities", `${name}.ttlDays must be 1 to 365`, where);
+    if ((e.gsi1pk === undefined) !== (e.gsi1sk === undefined)) add("data.entities", `${name} needs both gsi1pk and gsi1sk`, where);
+    for (const k of ["gsi1pk", "gsi1sk"]) if (e[k] !== undefined && !validTemplate(e[k])) add("data.entities", `${name}.${k} ${JSON.stringify(e[k])} is not a key template`, where);
+    if (e.ttlDays !== undefined && !(Number.isInteger(e.ttlDays) && e.ttlDays >= 1 && e.ttlDays <= 3650)) add("data.entities", `${name}.ttlDays must be 1 to 3650`, where);
   }
 }
 

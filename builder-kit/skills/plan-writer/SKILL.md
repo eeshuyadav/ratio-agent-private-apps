@@ -18,8 +18,7 @@ description: Writes the plan card the merchant approves (what shoppers see, what
    section 4).
 2. Write 3 to 8 acceptance items `AC1..ACn`. Each is something the tester can
    do on the sandbox store and see pass or fail.
-3. Write `PRD.md` from the template: access patterns table, entities (target
-   shape even while data is `tables`), handlers, settings, scopes, limits
+3. Write `PRD.md` from the template: access patterns table, entities, handlers, settings, scopes, limits
    math, acceptance items.
 4. Write `PLAN.md`: a title and the merchant's goal, the card as Markdown,
    the acceptance items, then build slices `S1..Sn`, each naming the

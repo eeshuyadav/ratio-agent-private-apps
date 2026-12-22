@@ -1,6 +1,6 @@
 # Review checklist
 
-Static checks (`checks/run.ts`) cover R1 to R8 mechanically; the reviewer
+Static checks (`checks/run.ts`) cover R1 to R8 and R23 to R24 mechanically; the reviewer
 confirms the output and checks R9 onwards by reading.
 
 | ID | Check | How |
@@ -16,7 +16,7 @@ confirms the output and checks R9 onwards by reading.
 | R9 | Every input validated with `clean()`-style code; 4xx via `HttpError` | read handlers |
 | R10 | No hardcoded merchant values (amounts, text, colours, dates) | grep numbers and strings in handlers |
 | R11 | Public routes and `publishConfig` return only shopper-safe fields | read `config` and `saveSettings` |
-| R12 | Webhooks, jobs, cron idempotent | read for event id handling |
+| R12 | Webhooks, jobs, cron idempotent: a repeat delivery (Ratio retries up to 5 times) changes nothing; keyed on a stable payload id via `SeenEvent.firstTime` | read for event id handling |
 | R13 | Writes per action within 25 a second at the PRD's peak | PRD limits math vs code |
 | R14 | Every query uses a key or GSI from the PRD access patterns; no list-all loops over unbounded data | read `ctx.db` calls |
 | R15 | Items carry `v`; shape upgrades in `src/shapes.ts` | read |
@@ -27,3 +27,6 @@ confirms the output and checks R9 onwards by reading.
 | R20 | No "Potemkin" features: every admin control is wired to a route that persists it; no mocked data | trace each control to a handler and back |
 | R21 | Admin screen covers every setting; widget hides when inactive | read UI |
 | R22 | Code matches PLAN.md: nothing missing, nothing extra | diff |
+| R23 | Scopes are verified names; webhook topics are `resource/action` | checks: scopes.known, webhooks.format; warnings from webhooks.topic read and justified |
+| R24 | Webhook handlers are short: validate, record the event, write or enqueue; heavy work and Ratio loops in a job (Ratio wants a 200 within 5 s; the gateway acks at once and runs handlers async) | read webhook handlers |
+| R25 | No feature depends on `customers/*` delivery or `app/uninstalled` without a stated risk | read PLAN.md and manifest |

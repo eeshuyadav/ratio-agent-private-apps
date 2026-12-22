@@ -22,30 +22,61 @@ the discount engine lacks (order history). Say which in DECISIONS.md.
 
 ## Scopes
 
-Scope names seen in ratio-apps (UNVERIFIED against the live Ratio scope list;
-confirm before relying on one):
+Verified Ratio scope names (lowercase `read_x` / `write_x`, from scope use in
+ratio-apps). The list is `checks/rules.json` `ratioScopes`; rule
+`scopes.known` rejects any other name in a manifest. Grade: code = used in
+app code, observed = granted on a live install, docs = named in app PRDs or
+state files only.
 
-| Need | Scope |
-|---|---|
-| Read orders, order history | `read_orders` |
-| Change orders, tags on orders | `write_orders` |
-| Read customers | `read_customers` |
-| Tag or update customers | `write_customers` |
-| Read products, collections | `read_products`, `read_collections` |
-| Create discounts | `write_discounts` |
-| Inventory | `read_inventory`, `write_inventory` |
-| Fulfilments, returns | `read_fulfillments`, `write_fulfillments`, `read_returns` |
-| Gift cards | `read_gift_cards`, `write_gift_card_transactions` |
-| Storefront script tags | `read_script_tags`, `write_script_tags` |
+| Need | Scope | Grade |
+|---|---|---|
+| Read products | `read_products` | code |
+| Read collections | `read_collections` | docs |
+| Read orders, order history | `read_orders` | code |
+| Change orders, tags on orders | `write_orders` | docs |
+| Read customers | `read_customers` | code |
+| Tag or update customers | `write_customers` | docs |
+| Customer events | `read_customer_events` | docs |
+| Read or create discounts | `read_discounts`, `write_discounts` | docs |
+| Gift cards | `read_gift_cards`, `read_gift_card_transactions`, `write_gift_card_transactions` | code |
+| Fulfil orders | `write_fulfillments` | code |
+| Loyalty points | `read_loyalty`, `write_loyalty` | observed |
+| Pixels | `read_pixels`, `write_pixels` | docs |
+| Storefront script tags | `read_script_tags`, `write_script_tags` | docs |
+
+Not scopes: `read_inventory`, `write_inventory`, `read_fulfillments`,
+`read_returns`. Never ask for them. A need with no scope (stock levels,
+returns) is an open risk in DECISIONS.md, or stock comes from product data
+under `read_products` if it is there.
 
 Ask for the fewest scopes. A write scope needs a line in the plan card's
 "data read or changed".
+
+## Webhook topics
+
+`resource/action` only, the body's `event_type`. Verified list:
+`checks/rules.json` `webhookTopics`.
+
+| Merchant words | Topic |
+|---|---|
+| "when an order comes in", "after purchase" | `orders/create` (also `orders/paid`) |
+| "when an order changes", "is edited" | `orders/updated`, `orders/edited` |
+| "when an order is cancelled" | `orders/cancelled` |
+| "when an order ships" | `orders/fulfilled`, `orders/partially_fulfilled` |
+| "when a product is added, changed, removed" | `products/create`, `products/update`, `products/delete` |
+| "when points are earned or spent" | `loyalty/points_credited`, `loyalty/points_debited` |
+| "when a review is posted" | `reviews/create` |
+| "when a customer signs up or changes" | `customers/create`, `customers/update`: may not be delivered yet; say so and offer a daily job |
+| "when the app is removed" | none confirmed; `app/uninstalled` is not official |
+
+No topics exist for checkouts, fulfilments as a resource, draft orders or
+refunds.
 
 ## Runtime building blocks
 
 | Merchant words | Block |
 |---|---|
-| "when an order comes in", "after purchase" | webhook (`order.created` in the runtime tests; real topic names UNVERIFIED) |
+| "when an order comes in", "after purchase" | webhook on a topic from the table above |
 | "every day", "each Monday" | cron |
 | "show shoppers", "on the product page" | widget + `publishConfig` + public route |
 | "let me change", "I want to set" | setting |

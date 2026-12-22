@@ -1,6 +1,6 @@
 ---
 name: builder
-description: Builds the approved app one slice per turn (handlers, manifest, entities or tables, settings, admin screen, widget) from the starter, following AGENTS.md, and runs the static checks after every slice. Use after a verified plan approval whose hash matches STATE.work.plan.hash, and on auto-continue while phase is building.
+description: Builds the approved app one slice per turn (handlers, manifest, entities, settings, admin screen, widget) from the starter, following AGENTS.md, and runs the static checks after every slice. Use after a verified plan approval whose hash matches STATE.work.plan.hash, and on auto-continue while phase is building.
 ---
 
 # builder
@@ -23,12 +23,11 @@ On the approving turn set `phase: "building"`.
 1. Take the first slice in `STATE.work.slices` not `done`.
 2. Write the code for that slice only, in the starter layout (`app.ts`,
    `src/`, `admin/`, `widget/`; never `platform/` or `scripts/`). Follow
-   `reference/patterns.md` and `starter/AGENT_GUIDE.md`. Use `tables`
-   through `src/data.ts` until `docs/runtime-status.md` says DynamoDB is
-   implemented, entities after.
+   `reference/patterns.md` and `starter/AGENT_GUIDE.md`. Store data in
+   `data.entities` through `src/data.ts`.
 3. Write or update unit tests for the slice's pure functions.
-4. Run `node builder-kit/checks/run.ts <app>` (add `--target` once the
-   DynamoDB runtime is implemented) and `npm run check` in the app. Fix
+4. Run `node builder-kit/checks/run.ts <app>` and `npm run check` in the
+   app. Fix
    until green, at most 3 tries per failure (`STATE.work.attempts.fix`).
 5. Mark the slice `done`. Last slice: deploy to the sandbox stack and install
    on the merchant's sandbox store, then set `phase: "reviewing"`.

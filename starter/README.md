@@ -11,7 +11,7 @@ Out of the box it is a working "announcement banner" app: the merchant edits a m
 ## Layout
 
 ```
-manifest.json            routes, webhooks, jobs, cron, tables, limits (validated by the runtime)
+manifest.json            data.entities, routes, webhooks, jobs, cron, limits (validated by the runtime)
 app.ts                   one "export async function" per handler named in manifest.json
 src/
   settings.ts            Settings type, defaults, validation, storefront projection (shared with admin/)
@@ -26,7 +26,8 @@ platform/                pinned copy of the runtime's ctx types and HttpError. N
 admin/
   src/screens/           one file per screen, listed in screens/index.ts
   src/api.ts             typed calls to the gateway admin routes
-  src/session.ts         dashboard session token (URL ?session= or postMessage)
+  src/bridge.ts          APP_BRIDGE client: handshake, 60 s app session token, origin checks
+  src/session.ts         wires the bridge to the page; mock and ?session= only in dev builds
   src/mock.ts            in-memory backend for mock mode
 widget/src/
   config.ts              pure: parse config.json, build its URL
@@ -43,7 +44,7 @@ scripts/                 static checks, admin zip, widget build, bundle check, l
 | New admin route | handler in `src/handlers/`, wrapper in `app.ts`, entry in `manifest.json` `routes`, call in `admin/src/api.ts` and `admin/src/mock.ts` |
 | New admin screen | `admin/src/screens/<Name>Screen.tsx`, one line in `admin/src/screens/index.ts` |
 | New webhook, job or cron | handler in `src/handlers/`, wrapper in `app.ts`, entry in `manifest.json` `webhooks`, `jobs` or `cron` |
-| New stored data | `src/data.ts` (methods), `src/shapes.ts` (entity), `manifest.json` `tables` |
+| New stored data | `src/data.ts` (methods), `src/shapes.ts` (entity), `manifest.json` `data.entities` |
 | Shape change of stored data | bump the entity in `src/shapes.ts` with an upgrade step; never rename a field in place |
 | Widget behaviour | `widget/src/config.ts` (parsing, pure and tested), `widget/src/widget.ts` (DOM) |
 
@@ -57,7 +58,7 @@ scripts/                 static checks, admin zip, widget build, bundle check, l
 - Shoppers never call the backend. The widget reads `config.json`, which only `saveSettings` and `onInstall` publish.
 - Code runs under Node 24 type stripping: erasable TypeScript only (no enums, namespaces or parameter properties).
 
-`npm run static` enforces these, plus: every handler in `manifest.json` is exported from `app.ts` and nothing else is, only `src/data.ts` touches `ctx.db`, its tables are declared, `platform/` matches its pin, no em dashes.
+`npm run static` enforces these, plus: every handler in `manifest.json` is exported from `app.ts` and nothing else is, only `src/data.ts` touches `ctx.db`, its entities are declared in `data.entities`, `platform/` matches its pin, no em dashes.
 
 ## Run it
 
@@ -71,13 +72,13 @@ npm run build            # build/admin.zip and widget/dist/widget.js
 Against the real runtime (needs Docker and the runtime binaries built with `cargo build` in `runtime/`):
 
 ```bash
-npm run stack:test       # private MySQL + Platform API + gateway + runner on free ports, hits every handler, tears down
+npm run stack:test       # DynamoDB Local + Platform API + gateway + runner on free ports, hits every handler, tears down
 npm run bundle:check     # runs runtime/scripts/bundle.ts on a staged copy of the backend
 ```
 
 Both default to `../runtime`; set `RUNTIME_DIR` to use another checkout. `KEEP_STACK=1` keeps the stack logs.
 
-Admin against a running gateway:
+Admin against a running gateway (dev builds only; the `?session=` fallback is compiled out of `npm run build`):
 
 ```bash
 GATEWAY_URL=http://127.0.0.1:4000 npm run admin:dev:live
@@ -95,9 +96,27 @@ Build-time env:
 | Var | Meaning |
 |---|---|
 | `VITE_GATEWAY_URL` | gateway base URL the admin calls (`<url>/<slug>/api/<route>`). Defaults to `/gateway` (the dev proxy) |
-| `VITE_DASHBOARD_ORIGIN` | if set, the session postMessage is accepted only from this origin |
+| `VITE_DASHBOARD_ORIGINS` | comma-separated dashboard origins (exact `https://` origins). The bridge posts only to these and accepts messages only from them and from `window.parent`. Required: with none set the admin refuses to start a session |
 
 The app slug and name come from `manifest.json`.
+
+## Dashboard session
+
+The GoKwik dashboard opens the admin at `<ecosystem>/apps/<appId>/<version>/index.html?merchant-id=<mid>` in a sandboxed iframe and talks to it with the APP_BRIDGE postMessage protocol. Every message is `{ type: "APP_BRIDGE", version: "1.0", source, action, requestId, payload? }`.
+
+1. The admin posts `APP::READY` on load and again for each host `APP::PING`.
+2. The host answers `APP::INIT` with the store context; the admin replies `APP::INIT::ACK` with the same `requestId`.
+3. The admin posts `SESSION_TOKEN::REQUEST` with a fresh `requestId`. The host answers `SESSION_TOKEN::RESPONSE { token, expiresAt, expiresIn }` (60 s token, `expiresAt` in unix seconds) or `SESSION_TOKEN::ERROR { reason }` with `signed_out`, `no_access`, `not_installed` or `unavailable`.
+4. The token is refreshed about 10 s before it expires, and again whenever the gateway answers 401 (one retry).
+5. Every gateway call sends `Authorization: Bearer <token>`.
+
+`admin/src/bridge.ts` holds the protocol and is unit tested with a fake window (`test/bridge.test.ts`); `admin/src/session.ts` wires it to the page. `?merchant-id=` is read as a display hint only, never as proof of anything.
+
+Security: the dashboard puts a merchant-wide app store token in the `APP::INIT` payload of every embedded app. The admin drops it on receipt: it is never stored, logged, forwarded or sent to the gateway.
+
+Open question: the format of the app session token (algorithm, issuer key, claims) belongs to os-devecosystem, which mints it. Until it is confirmed the gateway still verifies its HS256 stand-in, so a real dashboard token is not accepted yet.
+
+Mock mode (`npm run admin:dev`) and the `?session=` fallback exist only in dev builds (`import.meta.env.DEV`); production bundles contain neither.
 
 ## Widget
 

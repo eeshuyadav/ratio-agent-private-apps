@@ -4,7 +4,7 @@ import { test } from "node:test";
 import * as app from "../app.ts";
 import { HttpError } from "../platform/index.ts";
 import { DEFAULT_SETTINGS } from "../src/settings.ts";
-import { fakeCtx } from "./fake-ctx.ts";
+import { fakeCtx, rowKey } from "./fake-ctx.ts";
 
 const manifest = JSON.parse(readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
 const good = { enabled: true, message: "Diwali sale", backgroundColor: "#ff9900", textColor: "#000000" };
@@ -42,7 +42,7 @@ test("saveSettings rejects bad input with a 400 and changes nothing", async () =
 test("onInstall writes defaults and publishes them; a reinstall keeps saved settings", async () => {
   const ctx = fakeCtx();
   assert.deepEqual(await app.onInstall(ctx), { ok: true, kept: false });
-  assert.deepEqual(ctx.rows.get("settings")?.get("MAIN"), DEFAULT_SETTINGS);
+  assert.deepEqual(ctx.rows.get("Settings")?.get(rowKey("SETTINGS", "MAIN")), DEFAULT_SETTINGS);
   assert.equal((ctx.published[0] as { enabled: boolean }).enabled, false);
   await app.saveSettings(ctx, good);
   assert.deepEqual(await app.onInstall(ctx), { ok: true, kept: true });
@@ -52,9 +52,9 @@ test("onInstall writes defaults and publishes them; a reinstall keeps saved sett
 
 test("example webhook counts each order once and skips orders without an id", async () => {
   const ctx = fakeCtx();
-  assert.deepEqual(await app.exampleOrderWebhook(ctx, { id: 1001, merchant_id: "testmid" }), { counted: true, orders: 1 });
-  assert.deepEqual(await app.exampleOrderWebhook(ctx, { id: 1001 }), { duplicate: true });
-  assert.deepEqual(await app.exampleOrderWebhook(ctx, { data: { id: "1002" } }), { counted: true, orders: 2 });
+  assert.deepEqual(await app.exampleOrderWebhook(ctx, { event_type: "orders/create", merchant_id: "testmid", id: 1001 }), { counted: true, orders: 1 });
+  assert.deepEqual(await app.exampleOrderWebhook(ctx, { eventType: "orders/create", storeId: "testmid", data: { id: 1001 } }), { duplicate: true });
+  assert.deepEqual(await app.exampleOrderWebhook(ctx, { eventType: "orders/create", storeId: "testmid", data: { id: "1002" } }), { counted: true, orders: 2 });
   assert.deepEqual(await app.exampleOrderWebhook(ctx, { id: "../../x" }), { skipped: true });
   assert.deepEqual(await app.exampleOrderWebhook(ctx, null), { skipped: true });
   assert.equal((await app.getStats(ctx)).orders, 2);

@@ -1,21 +1,29 @@
-# Data model guide [TARGET]
+# Data model guide
 
-One DynamoDB table per app, reached only through the Platform API. Not
-implemented in `runtime/` yet (see `runtime-status.md`). The Platform API owns
-the physical keys; the app only sees its own entity templates.
+One DynamoDB table per app (`pa-<slug>`), reached only through the Platform
+API (`runtime/crates/platform-api/src/db.rs`, `keys.rs`). The Platform API
+owns the physical keys; the app only sees its own entity templates.
 
-## Physical layout the Platform API is expected to use
+## Physical layout the Platform API writes
 
-| Attribute | Value written by the Platform API |
+| Attribute | Value |
 |---|---|
-| `PK` | `<mid>#` + rendered `pk` template |
+| `PK` | `M#<mid>#` + rendered `pk` template (mid from the ticket, never from the app) |
 | `SK` | rendered `sk` template |
-| `GSI1PK`, `GSI1SK` | `<mid>#` + rendered `gsi1pk`, rendered `gsi1sk` |
-| `_e` | entity name |
-| `v` | shape version from the item |
-| `expiresAt` | now + `ttlDays`, epoch seconds |
+| `GSI1PK`, `GSI1SK` | `M#<mid>#` + rendered `gsi1pk`, rendered `gsi1sk` |
+| `type` | entity name; reads, queries, deletes and increments only match their own entity |
+| `v` | the item's shape version (default 1), returned to the app |
+| `ttl` | now + `ttlDays`, epoch seconds |
+| `data` | the app's fields |
 
-This is a proposal for the runtime team; the app must not depend on it.
+Key values are strings or integers of 1 to 128 letters, digits or
+`_-.:@+=`, so a value cannot forge a `#` prefix. The app must not depend on
+this layout; it is here so a reviewer can reason about isolation.
+
+Manifest shape: `data` holds only `entities`; each entity holds only `pk`,
+`sk`, optional `gsi1pk` with `gsi1sk`, and optional `ttlDays` (1 to 3650).
+Templates use letters, digits, `#_.:-` and `{field}` placeholders, two
+placeholders never touch, and `{v}` is not a placeholder.
 
 ## Step by step
 
@@ -56,4 +64,13 @@ export const SHAPES = {
 ```
 
 `SHAPES.Rule[n - 1]` upgrades `v: n` to `v: n + 1`. Reads run every step from
-the item's `v` to the latest. Writes always write the latest `v`.
+the item's `v` to the latest. Writes always write the latest `v`. The shim
+exports the same idea as `upgrade(item, steps)` and `latestVersion(steps)`;
+the starter keeps its own copy in `src/shapes.ts`.
+
+## API results
+
+`put` and `putIf` return `{ ok }` (`ok: false` when the condition failed),
+`get` returns the item with `v` or `null`, `query` returns `{ items, next }`
+with at most 100 items, `delete` returns `{ deleted }`, `increment` returns
+`{ value }` and creates the item with its key fields when it is missing.

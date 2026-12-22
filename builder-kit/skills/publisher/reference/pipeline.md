@@ -9,7 +9,7 @@ Status per step: `runtime/` today vs target.
 | 3 Manifest load | gateway `Registry::load_dir` validation | implemented |
 | 4 Code signing | CDK code signing config (`runtime/infra/stack.ts`) | synth only, not deployed |
 | 5 Deploy function, alias `live`, canary with alarm rollback | `runtime/infra/stack.ts` | synth only |
-| 6 Provision data | MySQL schema per app (`provision.rs`) today; DynamoDB table per app target | MySQL implemented, DynamoDB not |
+| 6 Provision data | DynamoDB table `pa-<slug>` per app (`provision.rs`) | implemented |
 | 7 Private release to one merchant | control plane registry entry scoped to the mid | not implemented |
 | 8 Storefront assets | S3 writer for `config.json` and widget script | not implemented (local folder) |
 

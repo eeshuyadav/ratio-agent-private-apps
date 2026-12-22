@@ -1,6 +1,6 @@
 # PRD: <title> (`<slug>`)
 
-Plan hash: <hash> | Plan version: <n> | Runtime data: tables or dynamodb
+Plan hash: <hash> | Plan version: <n> | Runtime data: dynamodb
 
 ## Problem
 <One paragraph in the merchant's words.>
@@ -17,11 +17,10 @@ Plan hash: <hash> | Plan version: <n> | Runtime data: tables or dynamodb
 | # | Who reads | Question | Entity | Key used |
 |---|---|---|---|---|
 
-## Entities (target shape)
+## Entities
 ```json
-"data": { "tier": "starter", "indexes": [], "entities": {} }
+"data": { "entities": {} }
 ```
-Current shape while data is `tables` (see `docs/runtime-status.md`): <table names and ids>.
 
 ## Handlers
 | Handler | Kind | Trigger | Reads | Writes | Idempotent by |

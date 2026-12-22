@@ -18,14 +18,16 @@ function walk(rel: string, exts: string[]): string[] {
 }
 
 const SLUG = /^[a-z][a-z0-9-]{1,30}$/;
-const IDENT = /^[a-z][a-z0-9_]{0,39}$/;
+const ENTITY = /^[A-Z][A-Za-z0-9]{0,39}$/;
+const ENTITY_KEYS = new Set(["pk", "sk", "gsi1pk", "gsi1sk", "ttlDays"]);
+const TEMPLATE = /^(?:[A-Za-z0-9#_.:-]+|\{[A-Za-z][A-Za-z0-9_]{0,39}\})+$/;
 const HANDLER = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
 const HOST = /^[A-Za-z0-9.-]+$/;
 
 interface Manifest {
   slug: string;
   name: string;
-  tables?: string[];
+  data?: { entities?: Record<string, Record<string, unknown>> };
   routes?: Record<string, { auth: string }>;
   webhooks?: Record<string, string>;
   jobs?: Record<string, string>;
@@ -45,7 +47,16 @@ try {
 
 if (!SLUG.test(manifest.slug ?? "")) fail(`manifest: invalid slug ${manifest.slug}`);
 if (typeof manifest.name !== "string" || !manifest.name) fail("manifest: name is required");
-for (const t of manifest.tables ?? []) if (!IDENT.test(t)) fail(`manifest: invalid table name ${t}`);
+if ("tables" in (manifest as object)) fail("manifest: tables is gone; declare data.entities");
+const entities = manifest.data?.entities ?? {};
+if (manifest.data && Object.keys(manifest.data).some((k) => k !== "entities")) fail("manifest: data may only hold entities");
+for (const [name, e] of Object.entries(entities)) {
+  if (!ENTITY.test(name)) fail(`manifest: entity ${name} must be PascalCase`);
+  for (const k of Object.keys(e ?? {})) if (!ENTITY_KEYS.has(k)) fail(`manifest: entity ${name} has unknown key ${k}`);
+  for (const k of ["pk", "sk"]) if (typeof e?.[k] !== "string" || !TEMPLATE.test(e[k] as string)) fail(`manifest: entity ${name}.${k} is not a key template`);
+  if ((e?.gsi1pk === undefined) !== (e?.gsi1sk === undefined)) fail(`manifest: entity ${name} needs both gsi1pk and gsi1sk`);
+  if (e?.ttlDays !== undefined && !(Number.isInteger(e.ttlDays) && (e.ttlDays as number) >= 1 && (e.ttlDays as number) <= 3650)) fail(`manifest: entity ${name}.ttlDays must be 1 to 3650`);
+}
 for (const [route, r] of Object.entries(manifest.routes ?? {})) {
   if (r?.auth !== "admin" && r?.auth !== "public") fail(`manifest: route ${route} needs auth "admin" or "public"`);
 }
@@ -74,7 +85,7 @@ if (/export\s*\{|export\s*\*|export\s+const/.test(appSrc)) fail("app.ts: export 
 
 const BLOCKED = ["child_process", "cluster", "worker_threads", "net", "dgram", "tls", "http", "https", "http2", "fs", "fs/promises", "vm", "v8", "inspector", "process"];
 const backend = ["app.ts", ...walk("src", [".ts"]), ...walk("platform", [".ts"])];
-const tables = new Set(manifest.tables ?? []);
+const declared = new Set(Object.keys(entities));
 
 for (const file of backend) {
   const src = read(file);
@@ -106,12 +117,9 @@ for (const file of backend) {
 }
 
 const dataSrc = read("src/data.ts");
-const tableMap = dataSrc.match(/const TABLE[^{]*\{([^}]*)\}/);
-if (!tableMap) fail("src/data.ts: TABLE map not found");
-else {
-  for (const m of tableMap[1].matchAll(/["']([a-z0-9_]+)["']/g)) {
-    if (!tables.has(m[1])) fail(`src/data.ts: table ${m[1]} is not in manifest.tables`);
-  }
+if (/\bctx\.db\s*\[/.test(dataSrc)) fail("src/data.ts: index ctx.db with an entity name, not a computed key");
+for (const m of dataSrc.matchAll(/\bctx\.db\.([A-Za-z_$][\w$]*)/g)) {
+  if (!declared.has(m[1])) fail(`src/data.ts: entity ${m[1]} is not in manifest data.entities`);
 }
 
 const pin = JSON.parse(read("platform/pin.json")) as { files: Record<string, string> };
