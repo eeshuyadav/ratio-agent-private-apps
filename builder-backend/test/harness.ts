@@ -8,7 +8,7 @@ import { parseSend } from '../../a2a/src/contract.ts';
 import { Engine } from '../../a2a/src/engine.ts';
 import { SqliteRepository } from '../../a2a/src/store.ts';
 import type { BuilderOutput, Principal } from '../../a2a/src/types.ts';
-import { approvalMessage, type PlanScope, planHash } from '../../contract/src/index.ts';
+import { approvalMessage, type PlanScope, planHash, type StepInput } from '../../contract/src/index.ts';
 import { FsStorage } from '../../builder-memory/src/fsStorage.ts';
 import { BuilderMemory } from '../../builder-memory/src/memory.ts';
 import { type FakeTurnContext, SdkBuilderBackend, type SdkBackendOptions } from '../src/backend.ts';
@@ -103,6 +103,7 @@ export interface World {
   readonly callbackUrl: string;
   readonly traces: TurnTrace[];
   readonly outputs: BuilderOutput[];
+  readonly steps: StepInput[];
   readonly dash: ReturnType<typeof dashboard>;
   send(data: unknown, taskId?: string): Promise<string>;
   approve(cardId: string, hash: string, taskId: string): Promise<string>;
@@ -137,6 +138,7 @@ export async function world(o: { script?: (c: FakeTurnContext) => FakeScript; ba
     ...o.backend,
   });
   const outputs: BuilderOutput[] = [];
+  const steps: StepInput[] = [];
   const dash = dashboard();
   const wrapped = {
     name: backend.name,
@@ -146,6 +148,10 @@ export async function world(o: { script?: (c: FakeTurnContext) => FakeScript; ba
         emit: async (out, meta) => {
           outputs.push(out);
           await ctx.emit(out, meta);
+        },
+        progress: (step) => {
+          steps.push(step);
+          ctx.progress?.(step);
         },
       }),
   };
@@ -173,6 +179,7 @@ export async function world(o: { script?: (c: FakeTurnContext) => FakeScript; ba
     callbackUrl,
     traces,
     outputs,
+    steps,
     dash,
     send,
     approve: (cardId, hash, taskId) => {

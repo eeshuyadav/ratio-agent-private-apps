@@ -744,6 +744,9 @@ export class SdkBuilderBackend implements BuilderBackend {
           case 'fence':
             trace.deny(f.tool, f.cls);
             break;
+          case 'step':
+            ctx.progress?.({ at: new Date(Number.isFinite(f.at) ? f.at : this.now()).toISOString(), kind: f.kind, label: f.label });
+            break;
           case 'session':
             trace.mark(`session_${f.phase}`, f.detail);
             break;
