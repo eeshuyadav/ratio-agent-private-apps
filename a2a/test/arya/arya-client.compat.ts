@@ -184,3 +184,35 @@ test('Arya A2aClient still works over client_credentials, and sees 429 with Retr
     await h.close();
   }
 });
+
+test('Arya A2aClient reads a stream with live step updates: steps are working statuses, never artifacts', async () => {
+  STORE = MID;
+  const labels = ['Thinking', 'Reading the plan', 'Editing src/handlers/settings.ts', 'Running checks'];
+  const backend = {
+    name: 'steps',
+    async handle(input: any, ctx: any): Promise<void> {
+      if (input.kind !== 'new_request') return;
+      await new Promise((r) => setTimeout(r, 80));
+      for (const label of labels) {
+        ctx.progress?.({ at: new Date().toISOString(), kind: 'tool', label });
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      await ctx.emit({ kind: 'question', questionId: 'q1', text: 'Who is it for?', options: [{ id: 'a', label: 'Everyone' }, { id: 'b', label: 'New shoppers' }], allowFreeText: false, why: 'We need to know.' });
+    },
+  };
+  const h = await H.start({ claimPrefix: 'kalp', backend, server: { stepIntervalMs: 10 } });
+  try {
+    const client = new A2aClient({ baseUrl: h.url, isUrlAllowed: (u: URL) => u.hostname === '127.0.0.1', authHeaders: perCallAuth(h) });
+    const evs = await drain(client.sendStreamingMessage(params({ data: { kind: 'new_request', text: 'Show a banner' } })), 'TASK_STATE_INPUT_REQUIRED');
+    assert.ok(!evs.some((e) => e.type === 'failed' || e.type === 'end'), JSON.stringify(evs.find((e) => e.type === 'failed' || e.type === 'end')));
+    const working = evs.filter((e) => e.type === 'status' && e.state === 'TASK_STATE_WORKING').length;
+    assert.ok(working >= labels.length, `saw ${working} working statuses`);
+    const last = evs[evs.length - 1];
+    assert.deepEqual([last.type, last.state], ['status', 'TASK_STATE_INPUT_REQUIRED']);
+    const task = await settle(client, evs[0].taskId ?? (await client.listTasks({ pageSize: 1 })).value.items[0].id);
+    assert.deepEqual(task.artifacts.map((a: any) => a.artifactId), ['question-q1']);
+    console.log(`  Arya read ${working} working statuses (steps) and one question artifact`);
+  } finally {
+    await h.close();
+  }
+});

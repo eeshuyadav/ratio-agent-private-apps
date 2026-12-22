@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { verifyApproval, type DashboardKey } from './approval.ts';
 import type { AppMemory, BuilderBackend, BuilderContext, BuilderInput, MemoryFile } from './backend.ts';
-import { turnIdFor } from '../../contract/src/index.ts';
+import { type StepEvent, type StepInput, turnIdFor, validateStepEvent } from '../../contract/src/index.ts';
 import { artifactOf, CONTRACT_VERSION, dataPart, validateOutput, type ParsedSend } from './contract.ts';
 import { A2aError, fail } from './errors.ts';
 import type { Repository } from './store.ts';
@@ -10,6 +10,7 @@ import { TASK_STATES, TERMINAL, waitingFor, type Message, type Principal, type S
 export const IDEMPOTENCY_RETENTION_MS = 30 * 24 * 3_600_000;
 export const DEFAULT_PAUSE_AFTER_MS = 30 * 60_000;
 export const IN_FLIGHT_MS = 60_000;
+export const STEP_INTERVAL_MS = 300;
 
 export interface EngineOptions {
   readonly repo: Repository;
@@ -18,9 +19,18 @@ export interface EngineOptions {
   readonly metadataKey: string;
   readonly now?: () => number;
   readonly pauseAfterMs?: number;
+  readonly stepIntervalMs?: number;
 }
 
-export type Listener = (ev: StreamEvent, task: TaskRecord, seq: number) => void;
+export type Listener = (ev: StreamEvent, task: TaskRecord, seq: number | null) => void;
+
+interface StepState {
+  seq: number;
+  lastLabel: string | null;
+  lastAt: number;
+  pending: StepInput | null;
+  timer: ReturnType<typeof setTimeout> | null;
+}
 
 export interface SendOutcome {
   readonly task: TaskRecord;
@@ -62,6 +72,8 @@ export class Engine {
   private readonly listeners = new Map<string, Set<Listener>>();
   private readonly controllers = new Map<string, AbortController>();
   private readonly running = new Map<string, Promise<void>>();
+  private readonly stepIntervalMs: number;
+  private readonly steps = new Map<string, StepState>();
 
   constructor(o: EngineOptions) {
     this.repo = o.repo;
@@ -70,6 +82,7 @@ export class Engine {
     this.metaKey = o.metadataKey;
     this.now = o.now ?? Date.now;
     this.pauseAfterMs = o.pauseAfterMs ?? DEFAULT_PAUSE_AFTER_MS;
+    this.stepIntervalMs = o.stepIntervalMs ?? STEP_INTERVAL_MS;
   }
 
   private serial<T>(fn: () => Promise<T>): Promise<T> {
@@ -91,6 +104,49 @@ export class Engine {
   private async emit(task: TaskRecord, ev: StreamEvent): Promise<void> {
     const seq = await this.repo.appendEvent(task.id, this.now(), ev);
     for (const fn of [...(this.listeners.get(task.id) ?? [])]) fn(ev, task, seq);
+  }
+
+  step(taskId: string, input: StepInput): void {
+    const st = this.steps.get(taskId) ?? { seq: 0, lastLabel: null, lastAt: -Infinity, pending: null, timer: null };
+    this.steps.set(taskId, st);
+    if (input.label === (st.pending?.label ?? st.lastLabel)) return;
+    const wait = st.lastAt + this.stepIntervalMs - Date.now();
+    if (wait <= 0 && !st.timer) return void this.sendStep(taskId, st, input);
+    st.pending = input;
+    st.timer ??= setTimeout(() => {
+      st.timer = null;
+      const next = st.pending;
+      st.pending = null;
+      if (next) void this.sendStep(taskId, st, next);
+    }, Math.max(0, wait));
+  }
+
+  private dropSteps(taskId: string, forget: boolean): void {
+    const st = this.steps.get(taskId);
+    if (!st) return;
+    if (st.timer) clearTimeout(st.timer);
+    st.timer = null;
+    st.pending = null;
+    st.lastLabel = null;
+    if (forget) this.steps.delete(taskId);
+  }
+
+  private async sendStep(taskId: string, st: StepState, input: StepInput): Promise<void> {
+    st.lastAt = Date.now();
+    st.lastLabel = input.label;
+    const listeners = this.listeners.get(taskId);
+    if (!listeners || listeners.size === 0) return;
+    let step: StepEvent;
+    try {
+      step = validateStepEvent({ seq: st.seq + 1, at: input.at, label: input.label, kind: input.kind });
+    } catch {
+      return;
+    }
+    st.seq = step.seq;
+    const t = await this.repo.getTask(taskId).catch(() => null);
+    if (!t || t.state !== 'TASK_STATE_WORKING' || t.open) return;
+    const ev: StreamEvent = { statusUpdate: { taskId: t.id, contextId: t.appId, status: { state: t.state, timestamp: step.at }, metadata: { [this.metaKey]: { step } } } };
+    for (const fn of [...(this.listeners.get(taskId) ?? [])]) fn(ev, t, null);
   }
 
   private statusEvent(task: TaskRecord, metadata?: Rec): StreamEvent {
@@ -320,7 +376,13 @@ export class Engine {
       publishedVersion: published,
       memory: this.memory(t.appId),
       signal: ctrl.signal,
-      emit: (out, meta) => this.serial(() => this.applyOutput(taskId, out, meta)),
+      emit: (out, meta) => {
+        this.dropSteps(taskId, false);
+        return this.serial(() => this.applyOutput(taskId, out, meta));
+      },
+      progress: (step) => {
+        if (!ctrl.signal.aborted) this.step(taskId, step);
+      },
     };
     try {
       await this.backend.handle(input, ctx);
@@ -386,6 +448,7 @@ export class Engine {
       await this.repo.putArtifact(t.id, artifact);
       await this.emit(t, { artifactUpdate: { taskId: t.id, contextId: t.appId, artifact, append: false, lastChunk: true } });
       if (statusChanged) await this.emit(t, this.statusEvent(t));
+      if (TERMINAL.has(t.state)) this.dropSteps(t.id, true);
     });
   }
 
@@ -432,6 +495,7 @@ export class Engine {
       if (TERMINAL.has(t.state)) fail('not_cancelable', { taskId: t.id });
       await this.repo.tx(async () => {
         this.markCanceled(t);
+        this.dropSteps(t.id, true);
         await this.repo.putTask(t);
         await this.emit(t, this.statusEvent(t));
       });

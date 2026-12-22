@@ -145,7 +145,7 @@ test('the store is re-checked on every request and every interval on an open str
   }
 });
 
-test('streams: every frame has an id, and the stream stays open across input-required', async () => {
+test('streams: every durable frame has an id, live steps have none, and the stream stays open across input-required', async () => {
   const { id, task } = await newTask(h, 'A countdown timer');
   const q = openCard(task);
   const seen: string[] = [];
@@ -166,8 +166,8 @@ test('streams: every frame has an id, and the stream stays open across input-req
     until: (res) => res.artifactUpdate?.artifact.name === 'publish_card',
   });
   assert.equal(r.how, 'until');
-  assert.ok(r.frames.every((f) => f.id !== null && /^\d+$/.test(f.id)), 'every frame has a numeric id');
-  const ids = r.frames.slice(1).map((f) => Number(f.id));
+  assert.ok(r.frames.every((f) => (f.id !== null ? /^\d+$/.test(f.id) : Boolean(f.body.result.statusUpdate?.metadata?.builder?.step))), 'durable frames have a numeric id; only live steps have none');
+  const ids = r.frames.filter((f) => f.id !== null).slice(1).map((f) => Number(f.id));
   assert.deepEqual(ids, [...ids].sort((a, b) => a - b));
   assert.equal(new Set(ids).size, ids.length);
   const inputRequired = r.events.filter((e) => e.result.statusUpdate?.status.state === 'TASK_STATE_INPUT_REQUIRED');

@@ -89,6 +89,13 @@ answers. A second test runs the client_credentials path and a 429.
   after the cursor are replayed in order, then live events follow. If the task has ended but events remain past the
   cursor, the task frame shows `TASK_STATE_WORKING` with `metadata.builder.snapshot: "as-of-cursor"` and the stream
   ends after the replayed terminal status. A terminal task with nothing past the cursor answers `task_ended`.
+- Live steps: while a task is `working`, the backend reports what the agent is doing as a `statusUpdate` with
+  `status.state: TASK_STATE_WORKING` and `metadata.builder.step: {seq, at, label, kind}` (`contract/schema/step-event.schema.json`).
+  Steps are live-only: the frame has no SSE `id`, it is not stored, not replayed on resume, not an artifact and not in
+  `history`, so it never counts as the turn's one builder message. A client that reconnects with `Last-Event-ID` gets
+  the durable events past its cursor and then only new steps. The engine throttles steps to one per 300 ms per task,
+  keeps the latest pending label, drops repeats, drops any label that fails the contract check (including
+  secret-looking text), and drops pending steps once the turn emits its message.
 - At most 3 open streams per store and app; the fourth is HTTP 429 `too_many_streams` with `Retry-After: 5`.
 - A blocking `SendMessage` (no `returnImmediately`) returns as soon as the task is `working`, at most 5 s, well inside
   Arya's 15 s attempt timeout. Questions, plans and progress follow on the stream or through `GetTask`.

@@ -33,6 +33,7 @@ export interface ServerOptions {
   readonly publicUrl?: string;
   readonly now?: () => number;
   readonly pauseAfterMs?: number;
+  readonly stepIntervalMs?: number;
   readonly sweepEveryMs?: number;
   readonly heartbeatMs?: number;
   readonly blockingWaitMs?: number;
@@ -77,7 +78,7 @@ function json(res: ServerResponse, status: number, body: unknown, headers: Recor
 export function createBuilderServer(o: ServerOptions): BuilderServer {
   const metadataKey = o.metadataKey ?? 'builder';
   const now = o.now ?? Date.now;
-  const engine = new Engine({ repo: o.repo, backend: o.backend, dashboardKeys: o.dashboardKeys, metadataKey, now, ...(o.pauseAfterMs ? { pauseAfterMs: o.pauseAfterMs } : {}) });
+  const engine = new Engine({ repo: o.repo, backend: o.backend, dashboardKeys: o.dashboardKeys, metadataKey, now, ...(o.pauseAfterMs ? { pauseAfterMs: o.pauseAfterMs } : {}), ...(o.stepIntervalMs !== undefined ? { stepIntervalMs: o.stepIntervalMs } : {}) });
   const issuer = new TokenIssuer({
     clients: o.clients,
     repo: o.repo,
@@ -350,8 +351,12 @@ export function createBuilderServer(o: ServerOptions): BuilderServer {
       write(frame(ev, seq));
       if (isFinal(ev)) end();
     };
-    const push = (ev: StreamEvent, _task: TaskRecord, seq: number): void => {
+    const push = (ev: StreamEvent, _task: TaskRecord, seq: number | null): void => {
       if (closed) return;
+      if (seq === null) {
+        if (started) write(`data: ${JSON.stringify({ jsonrpc: '2.0', id, result: ev })}\n\n`);
+        return;
+      }
       if (!started) {
         buffered.push({ ev, seq });
         return;

@@ -1,4 +1,4 @@
-import { type AppState, canonicalJson, initialWork, type Phase, planHash, sha256Hex, STATE_SCHEMA_VERSION, versionHash, type Work } from '../../contract/src/index.ts';
+import { type AppState, canonicalJson, type StepKind, initialWork, type Phase, planHash, sha256Hex, STATE_SCHEMA_VERSION, versionHash, type Work } from '../../contract/src/index.ts';
 import type { BuilderBackend, BuilderContext, BuilderInput } from './backend.ts';
 
 interface FakeState {
@@ -43,6 +43,14 @@ export class ScriptedFakeBackend implements BuilderBackend {
     if (ctx.signal.aborted) throw new Error('canceled');
   }
 
+  private async walk(ctx: BuilderContext, steps: readonly (readonly [StepKind, string])[]): Promise<void> {
+    for (const [kind, label] of steps) {
+      ctx.progress?.({ at: new Date(this.now()).toISOString(), kind, label });
+      await new Promise((r) => setTimeout(r, Math.round(this.stepMs / 2)));
+      if (ctx.signal.aborted) throw new Error('canceled');
+    }
+  }
+
   private readonly scratch = new Map<string, FakeState>();
 
   private load(ctx: BuilderContext): FakeState {
@@ -82,7 +90,7 @@ export class ScriptedFakeBackend implements BuilderBackend {
         s.request = input.text;
         s.phase = 'discovery';
         await this.save(ctx, s);
-        await this.step(ctx);
+        await this.walk(ctx, [['think', 'Thinking'], ['skill', 'Using skill: intake'], ['read', 'Reading project notes']]);
         await ctx.emit({ kind: 'progress', text: 'Reading your request' });
         await this.step(ctx);
         await ctx.emit({
@@ -102,7 +110,7 @@ export class ScriptedFakeBackend implements BuilderBackend {
         if (input.questionId === 'q-audience') s.audience = input.optionIds[0] ?? input.text;
         else s.revisions.push(input.text ?? input.optionIds.join(','));
         await this.save(ctx, s);
-        await this.step(ctx);
+        await this.walk(ctx, [['think', 'Thinking'], ['skill', 'Using skill: discovery']]);
         return this.plan(ctx, s);
       case 'approval':
         if (!input.verified) throw new Error('approval was not verified');
@@ -143,7 +151,7 @@ export class ScriptedFakeBackend implements BuilderBackend {
     };
     await ctx.memory.write('.builder/PLAN.md', `# Plan ${s.planRound}\n\n${plan.shopperSees.join('\n')}\n`);
     await ctx.emit({ kind: 'progress', text: 'Drafting the plan' });
-    await this.step(ctx);
+    await this.walk(ctx, [['skill', 'Using skill: plan-writer'], ['read', 'Searching the code'], ['memory', 'Saving memory']]);
     const cardId = `plan-${s.planRound}`;
     const hash = planHash(plan);
     s.work.plan = { cardId, hash, approvedHash: null };
@@ -169,13 +177,13 @@ export class ScriptedFakeBackend implements BuilderBackend {
 
   private async build(ctx: BuilderContext, s: FakeState): Promise<void> {
     await ctx.memory.write('.builder/DECISIONS.md', `Plan ${s.planRound} approved\n`);
-    await this.step(ctx);
+    await this.walk(ctx, [['skill', 'Using skill: builder'], ['read', 'Reading the plan']]);
     await ctx.emit({ kind: 'progress', text: 'Building the app' });
-    await this.step(ctx);
+    await this.walk(ctx, [['edit', 'Editing src/handlers/settings.ts'], ['edit', 'Editing src/blocks/banner.tsx'], ['run', 'Running checks'], ['memory', 'Saving memory']]);
     await ctx.emit({ kind: 'preview', url: `${this.previewBase}/${ctx.appId}/`, expiresAt: new Date(this.now() + 24 * 3_600_000).toISOString() });
     await this.step(ctx);
     await ctx.emit({ kind: 'progress', text: 'Testing on a sandbox store' });
-    await this.step(ctx);
+    await this.walk(ctx, [['skill', 'Using skill: tester'], ['run', 'Running tests'], ['think', 'Thinking']]);
     await ctx.emit({
       kind: 'test_report',
       passed: true,
@@ -205,6 +213,7 @@ export class ScriptedFakeBackend implements BuilderBackend {
   private async publish(ctx: BuilderContext, s: FakeState): Promise<void> {
     const version = nextVersion(ctx.publishedVersion);
     await this.step(ctx);
+    await this.walk(ctx, [['skill', 'Using skill: publisher'], ['run', 'Building the app'], ['tool', 'Asking the backend to provision']]);
     await ctx.emit({ kind: 'progress', text: 'Publishing privately to your store' });
     if (ctx.publishedVersion === null) {
       await this.step(ctx);
