@@ -1,0 +1,475 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { verifyApproval, type DashboardKey } from './approval.ts';
+import type { AppMemory, BuilderBackend, BuilderContext, BuilderInput, MemoryFile } from './backend.ts';
+import { artifactOf, CONTRACT_VERSION, dataPart, validateOutput, type ParsedSend } from './contract.ts';
+import { A2aError, fail } from './errors.ts';
+import type { Repository } from './store.ts';
+import { TASK_STATES, TERMINAL, type Message, type Principal, type StreamEvent, type TaskRecord, type TaskState } from './types.ts';
+
+export const IDEMPOTENCY_RETENTION_MS = 30 * 24 * 3_600_000;
+export const DEFAULT_PAUSE_AFTER_MS = 30 * 60_000;
+
+export interface EngineOptions {
+  readonly repo: Repository;
+  readonly backend: BuilderBackend;
+  readonly dashboardKeys: readonly DashboardKey[];
+  readonly metadataKey: string;
+  readonly now?: () => number;
+  readonly pauseAfterMs?: number;
+}
+
+export type Listener = (ev: StreamEvent, task: TaskRecord) => void;
+
+type Rec = Record<string, unknown>;
+const isRec = (v: unknown): v is Rec => typeof v === 'object' && v !== null && !Array.isArray(v);
+const iso = (ms: number): string => new Date(ms).toISOString();
+const INTERRUPTED: ReadonlySet<TaskState> = new Set(['TASK_STATE_INPUT_REQUIRED']);
+
+export function settled(state: TaskState): boolean {
+  return TERMINAL.has(state) || INTERRUPTED.has(state);
+}
+
+function canonical(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
+  if (isRec(v)) return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}`;
+  return JSON.stringify(v);
+}
+
+export class Engine {
+  readonly repo: Repository;
+  private readonly backend: BuilderBackend;
+  private readonly keys: readonly DashboardKey[];
+  private readonly metaKey: string;
+  private readonly now: () => number;
+  private readonly pauseAfterMs: number;
+  private queue: Promise<unknown> = Promise.resolve();
+  private readonly listeners = new Map<string, Set<Listener>>();
+  private readonly controllers = new Map<string, AbortController>();
+  private readonly running = new Map<string, Promise<void>>();
+
+  constructor(o: EngineOptions) {
+    this.repo = o.repo;
+    this.backend = o.backend;
+    this.keys = o.dashboardKeys;
+    this.metaKey = o.metadataKey;
+    this.now = o.now ?? Date.now;
+    this.pauseAfterMs = o.pauseAfterMs ?? DEFAULT_PAUSE_AFTER_MS;
+  }
+
+  private serial<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(fn, fn);
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  subscribe(taskId: string, fn: Listener): () => void {
+    const set = this.listeners.get(taskId) ?? new Set<Listener>();
+    set.add(fn);
+    this.listeners.set(taskId, set);
+    return () => {
+      set.delete(fn);
+      if (set.size === 0) this.listeners.delete(taskId);
+    };
+  }
+
+  private async emit(task: TaskRecord, ev: StreamEvent): Promise<void> {
+    await this.repo.appendEvent(task.id, this.now(), ev);
+    for (const fn of [...(this.listeners.get(task.id) ?? [])]) fn(ev, task);
+  }
+
+  private statusEvent(task: TaskRecord, metadata?: Rec): StreamEvent {
+    return { statusUpdate: { taskId: task.id, contextId: task.appId, status: this.status(task), ...(metadata ? { metadata } : {}) } };
+  }
+
+  private status(task: TaskRecord): Rec {
+    return { state: task.state, timestamp: iso(task.updatedAt), ...(task.statusMessage ? { message: task.statusMessage } : {}) };
+  }
+
+  async idle(): Promise<void> {
+    while (this.running.size > 0) await Promise.all([...this.running.values()]);
+    await this.queue;
+  }
+
+  private checkMerchant(p: Principal, parsed: ParsedSend): void {
+    const m = parsed.meta;
+    if (m.storeId !== p.storeId || m.userId !== p.userId) fail('forbidden', { reason: 'merchant', detail: 'metadata store or user does not match the token' });
+    if (m.mid !== null && m.mid !== p.mid) fail('forbidden', { reason: 'merchant', detail: 'mid is not in the token' });
+  }
+
+  private needScope(p: Principal, scope: string): void {
+    if (!p.scopes.includes(scope)) fail('forbidden', { reason: 'scope', detail: `scope ${scope} is required` });
+  }
+
+  private async ownTask(p: Principal, id: string): Promise<TaskRecord> {
+    const t = await this.repo.getTask(id);
+    if (!t || t.storeId !== p.storeId || t.clientId !== p.clientId) return fail('not_found');
+    return t;
+  }
+
+  send(p: Principal, parsed: ParsedSend, listener?: Listener): Promise<{ task: TaskRecord; duplicate: boolean; snapshot: Rec; off?: () => void }> {
+    return this.serial(async () => {
+      this.checkMerchant(p, parsed);
+      const hash = createHash('sha256').update(canonical({ m: parsed.message, h: parsed.historyLength ?? null })).digest('hex');
+      const seen = await this.repo.getIdempotency(p.clientId, p.storeId, parsed.messageId);
+      if (seen && this.now() - seen.createdAt < IDEMPOTENCY_RETENTION_MS) {
+        if (seen.hash !== hash) fail('idempotency_conflict');
+        const task = (await this.repo.getTask(seen.taskId)) as TaskRecord;
+        const off = listener ? this.subscribe(task.id, listener) : undefined;
+        return { task, duplicate: true, snapshot: await this.snapshot(task, { historyLength: parsed.historyLength, duplicate: true, includeArtifacts: !listener || TERMINAL.has(task.state) }), off };
+      }
+      const { task, input } = await this.repo.tx(() => this.accept(p, parsed, hash));
+      const off = listener ? this.subscribe(task.id, listener) : undefined;
+      const snapshot = await this.snapshot(task, { historyLength: parsed.historyLength, includeArtifacts: !listener || TERMINAL.has(task.state) });
+      if (input) setImmediate(() => this.dispatch(task.id, input));
+      return { task, duplicate: false, snapshot, off };
+    });
+  }
+
+  private async accept(p: Principal, parsed: ParsedSend, hash: string): Promise<{ task: TaskRecord; input: BuilderInput | null }> {
+    const now = this.now();
+    const input = parsed.input;
+    let task: TaskRecord;
+    let next: BuilderInput | null;
+    if (input.kind === 'new_request' || (input.kind === 'text' && parsed.taskId === null)) {
+      if (parsed.taskId !== null) fail('invalid_request', { detail: 'new_request starts a task: send it without taskId' });
+      const req = input.kind === 'text' ? { kind: 'new_request' as const, text: input.text, storeFacts: {}, appId: null } : input;
+      let appId = req.appId;
+      if (appId !== null) {
+        this.needScope(p, 'app.edit');
+        const app = await this.repo.getApp(appId);
+        if (!app || app.storeId !== p.storeId) fail('app_not_found');
+        if (parsed.contextId !== null && parsed.contextId !== appId) fail('invalid_request', { detail: 'contextId must equal appId' });
+        const open = await this.repo.openTaskForApp(appId);
+        if (open) fail('app_busy', { taskId: open.id });
+      } else {
+        this.needScope(p, 'app.build');
+        if (parsed.contextId !== null) fail('invalid_request', { detail: 'a new app has no contextId: the builder assigns the appId' });
+        appId = `app_${randomUUID()}`;
+        await this.repo.putApp({ appId, storeId: p.storeId, mid: p.mid, createdAt: now, publishedVersion: null });
+      }
+      task = {
+        id: `task_${randomUUID()}`,
+        appId,
+        clientId: p.clientId,
+        storeId: p.storeId,
+        mid: p.mid,
+        userId: p.userId,
+        intent: req.appId === null ? 'app.build' : 'app.edit',
+        state: 'TASK_STATE_SUBMITTED',
+        open: null,
+        paused: false,
+        pausedAt: null,
+        stateSince: now,
+        statusMessage: null,
+        approvedPublish: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      next = { kind: 'new_request', text: req.text, storeFacts: req.storeFacts, isNewApp: req.appId === null };
+    } else {
+      if (parsed.taskId === null) fail('invalid_request', { detail: `${input.kind} needs a taskId` });
+      task = await this.ownTask(p, parsed.taskId as string);
+      if (parsed.contextId !== null && parsed.contextId !== task.appId) fail('invalid_request', { detail: 'contextId does not match the task' });
+      this.needScope(p, task.intent);
+      if (TERMINAL.has(task.state)) fail('task_ended', { taskId: task.id });
+      next = this.continueWith(task, input, p);
+    }
+    await this.repo.putTask(task);
+    await this.repo.appendMessage(task.id, { ...parsed.message, taskId: task.id, contextId: task.appId });
+    await this.repo.putIdempotency(p.clientId, p.storeId, parsed.messageId, { hash, taskId: task.id, createdAt: now });
+    if (task.state === 'TASK_STATE_WORKING' || task.state === 'TASK_STATE_CANCELED') await this.emit(task, this.statusEvent(task));
+    return { task, input: next };
+  }
+
+  private continueWith(task: TaskRecord, input: Exclude<ParsedSend['input'], { kind: 'new_request' }>, p: Principal): BuilderInput | null {
+    const open = task.open;
+    const resumed = task.paused;
+    if (input.kind === 'text') {
+      if (open && open.kind !== 'question') fail('approval_signature_required');
+      return fail('typed_part_required');
+    }
+    if (input.kind === 'cancel') {
+      this.markCanceled(task);
+      return { kind: 'cancel', reason: input.reason };
+    }
+    if (input.kind === 'answer') {
+      if (!open || open.kind !== 'question') return fail('question_closed');
+      if (input.questionId !== open.id) fail('stale_question');
+      const q = open.question;
+      const valid = new Set(q.options.map((o) => o.id));
+      if (input.optionIds.some((o) => !valid.has(o)) || new Set(input.optionIds).size !== input.optionIds.length) fail('invalid_option');
+      if (!q.multiSelect && input.optionIds.length > 1) fail('invalid_option', { detail: 'this question takes one option' });
+      if (input.text !== null && !q.allowFreeText) fail('invalid_option', { detail: 'this question takes no free text' });
+      if (input.optionIds.length === 0 && input.text === null) fail('invalid_option', { detail: 'choose an option or type an answer' });
+      this.markWorking(task);
+      return { kind: 'answer', questionId: input.questionId, optionIds: input.optionIds, text: input.text, resumed };
+    }
+    if (!open || open.kind === 'question' || open.id !== input.cardId) return fail('card_closed');
+    const verdict = verifyApproval(input, p.storeId, this.keys, this.now());
+    if (!verdict.ok) fail('approval_invalid', { reason: verdict.reason });
+    if (input.hash !== open.hash) fail('hash_mismatch');
+    task.approvedPublish = open.kind === 'publish_card' && input.decision === 'approve' ? { cardId: open.id, version: open.version } : null;
+    this.markWorking(task);
+    return { kind: 'approval', cardKind: open.kind, cardId: open.id, hash: open.hash, decision: input.decision, resumed };
+  }
+
+  private markWorking(t: TaskRecord): void {
+    const now = this.now();
+    t.state = 'TASK_STATE_WORKING';
+    t.open = null;
+    t.paused = false;
+    t.pausedAt = null;
+    t.statusMessage = null;
+    t.stateSince = now;
+    t.updatedAt = now;
+  }
+
+  private markCanceled(t: TaskRecord): void {
+    const now = this.now();
+    t.state = 'TASK_STATE_CANCELED';
+    t.open = null;
+    t.statusMessage = null;
+    t.stateSince = now;
+    t.updatedAt = now;
+    this.controllers.get(t.id)?.abort();
+  }
+
+  private memory(appId: string): AppMemory {
+    return {
+      read: (name: MemoryFile) => this.repo.readMemory(appId, name),
+      write: (name: MemoryFile, content: string) => this.repo.writeMemory(appId, name, content, this.now()),
+    };
+  }
+
+  private dispatch(taskId: string, input: BuilderInput): void {
+    const prior = this.running.get(taskId) ?? Promise.resolve();
+    const run = prior.then(() => this.runBackend(taskId, input));
+    this.running.set(taskId, run);
+    void run.finally(() => {
+      if (this.running.get(taskId) === run) this.running.delete(taskId);
+    });
+  }
+
+  private async runBackend(taskId: string, input: BuilderInput): Promise<void> {
+    const ctrl = input.kind === 'cancel' ? new AbortController() : (this.controllers.get(taskId) ?? new AbortController());
+    if (input.kind !== 'cancel') this.controllers.set(taskId, ctrl);
+    const started = await this.serial(async () => {
+      const t = await this.repo.getTask(taskId);
+      if (!t) return null;
+      if (TERMINAL.has(t.state) && input.kind !== 'cancel') return null;
+      if (t.state === 'TASK_STATE_SUBMITTED') {
+        t.state = 'TASK_STATE_WORKING';
+        t.stateSince = t.updatedAt = this.now();
+        await this.repo.putTask(t);
+        await this.emit(t, this.statusEvent(t));
+      }
+      const app = await this.repo.getApp(t.appId);
+      return { t, published: app?.publishedVersion ?? null };
+    });
+    if (!started) return;
+    const { t, published } = started;
+    const ctx: BuilderContext = {
+      taskId,
+      appId: t.appId,
+      merchant: { storeId: t.storeId, mid: t.mid, userId: t.userId },
+      intent: t.intent,
+      publishedVersion: published,
+      memory: this.memory(t.appId),
+      signal: ctrl.signal,
+      emit: (out) => this.serial(() => this.applyOutput(taskId, out)),
+    };
+    try {
+      await this.backend.handle(input, ctx);
+    } catch (e) {
+      if (ctrl.signal.aborted || input.kind === 'cancel') return;
+      const what = e instanceof Error ? e.message.slice(0, 200) : 'the builder stopped';
+      await this.serial(() => this.applyOutput(taskId, { kind: 'problem', what: `The builder hit an error: ${what}`, next: 'Nothing was published. Ask again to retry.', retrying: false })).catch(() => undefined);
+    }
+  }
+
+  private agentMessage(t: TaskRecord, out: unknown): Message {
+    return { messageId: `msg_${randomUUID()}`, role: 'ROLE_AGENT', parts: [dataPart(out as never)], taskId: t.id, contextId: t.appId };
+  }
+
+  private async applyOutput(taskId: string, raw: unknown): Promise<void> {
+    const out = validateOutput(raw);
+    await this.repo.tx(async () => {
+      const t = (await this.repo.getTask(taskId)) as TaskRecord;
+      if (TERMINAL.has(t.state)) throw new Error('the task has ended');
+      const now = this.now();
+      const before = t.state;
+      let statusChanged = false;
+      if (out.kind === 'question' || out.kind === 'plan_card' || out.kind === 'publish_card') {
+        if (t.open) throw new Error('only one open question or card at a time');
+        t.open =
+          out.kind === 'question'
+            ? { kind: 'question', id: out.questionId, question: out }
+            : out.kind === 'plan_card'
+              ? { kind: 'plan_card', id: out.cardId, hash: out.planHash }
+              : { kind: 'publish_card', id: out.cardId, hash: out.versionHash, version: out.version };
+        t.state = 'TASK_STATE_INPUT_REQUIRED';
+        statusChanged = true;
+      } else if (out.kind === 'done') {
+        if (t.open) throw new Error('done while a question or card is open');
+        const app = await this.repo.getApp(t.appId);
+        if (app && t.approvedPublish && out.version === t.approvedPublish.version) await this.repo.putApp({ ...app, publishedVersion: out.version });
+        t.state = 'TASK_STATE_COMPLETED';
+        statusChanged = true;
+      } else if (out.kind === 'problem') {
+        t.state = out.retrying ? 'TASK_STATE_WORKING' : 'TASK_STATE_FAILED';
+        if (!out.retrying) t.open = null;
+        statusChanged = true;
+      } else if (out.kind === 'install_ready') {
+        const app = await this.repo.getApp(t.appId);
+        if (!t.approvedPublish || t.approvedPublish.version !== out.version) throw new Error('install_ready needs an approved publish of that version');
+        if (app?.publishedVersion) throw new Error('install_ready is for the first publish only');
+      }
+      if (statusChanged) {
+        t.statusMessage = this.agentMessage(t, out);
+        await this.repo.appendMessage(t.id, t.statusMessage);
+      }
+      if (t.state !== before) t.stateSince = now;
+      t.updatedAt = now;
+      await this.repo.putTask(t);
+      const artifact = artifactOf(out);
+      await this.repo.putArtifact(t.id, artifact);
+      await this.emit(t, { artifactUpdate: { taskId: t.id, contextId: t.appId, artifact, append: false, lastChunk: true } });
+      if (statusChanged) await this.emit(t, this.statusEvent(t));
+    });
+  }
+
+  async snapshot(t: TaskRecord, o: { historyLength?: number; duplicate?: boolean; includeArtifacts?: boolean } = {}): Promise<Rec> {
+    const block: Rec = {
+      appId: t.appId,
+      storeId: t.storeId,
+      ...(t.mid ? { mid: t.mid } : {}),
+      intent: t.intent,
+      paused: t.paused,
+      ...(t.pausedAt ? { pausedAt: iso(t.pausedAt) } : {}),
+      open: t.open ? { kind: t.open.kind, id: t.open.id } : null,
+      ...(o.duplicate ? { duplicate: true } : {}),
+    };
+    const out: Rec = { id: t.id, contextId: t.appId, status: this.status(t), metadata: { contractVersion: CONTRACT_VERSION, [this.metaKey]: block } };
+    if (o.includeArtifacts !== false) {
+      const artifacts = await this.repo.artifacts(t.id);
+      if (artifacts.length > 0) out.artifacts = artifacts;
+    }
+    if (o.historyLength !== 0) {
+      const all = await this.repo.messages(t.id);
+      const history = o.historyLength === undefined ? all : all.slice(-o.historyLength);
+      if (history.length > 0) out.history = history;
+    }
+    return out;
+  }
+
+  async getTask(p: Principal, params: unknown): Promise<Rec> {
+    this.needScope(p, 'app.read');
+    const prm = this.params(params, ['id', 'historyLength', 'tenant']);
+    if (typeof prm.id !== 'string') fail('invalid_request', { detail: 'id is required' });
+    const historyLength = this.historyLength(prm.historyLength);
+    return this.snapshot(await this.ownTask(p, prm.id as string), { historyLength });
+  }
+
+  cancel(p: Principal, params: unknown): Promise<Rec> {
+    return this.serial(async () => {
+      const prm = this.params(params, ['id', 'metadata', 'tenant']);
+      if (typeof prm.id !== 'string') fail('invalid_request', { detail: 'id is required' });
+      const t = await this.ownTask(p, prm.id as string);
+      this.needScope(p, t.intent);
+      if (TERMINAL.has(t.state)) fail('not_cancelable', { taskId: t.id });
+      await this.repo.tx(async () => {
+        this.markCanceled(t);
+        await this.repo.putTask(t);
+        await this.emit(t, this.statusEvent(t));
+      });
+      setImmediate(() => this.dispatch(t.id, { kind: 'cancel', reason: null }));
+      return this.snapshot(t, { historyLength: 0 });
+    });
+  }
+
+  async listTasks(p: Principal, params: unknown): Promise<Rec> {
+    this.needScope(p, 'app.read');
+    const prm = this.params(params ?? {}, ['contextId', 'status', 'pageSize', 'pageToken', 'historyLength', 'statusTimestampAfter', 'includeArtifacts', 'tenant']);
+    const pageSize = prm.pageSize ?? 50;
+    if (!Number.isInteger(pageSize) || (pageSize as number) < 1 || (pageSize as number) > 100) fail('invalid_request', { detail: 'pageSize must be 1 to 100' });
+    if (prm.status !== undefined && !TASK_STATES.includes(prm.status as TaskState)) fail('invalid_request', { detail: 'unknown status' });
+    if (prm.contextId !== undefined && typeof prm.contextId !== 'string') fail('invalid_request', { detail: 'contextId must be a string' });
+    if (prm.includeArtifacts !== undefined && typeof prm.includeArtifacts !== 'boolean') fail('invalid_request', { detail: 'includeArtifacts must be a boolean' });
+    let after: number | undefined;
+    if (prm.statusTimestampAfter !== undefined) {
+      after = Date.parse(String(prm.statusTimestampAfter));
+      if (Number.isNaN(after)) fail('invalid_request', { detail: 'statusTimestampAfter must be a timestamp' });
+    }
+    let offset = 0;
+    if (prm.pageToken !== undefined && prm.pageToken !== '') {
+      const m = /^o:(\d{1,9})$/.exec(Buffer.from(String(prm.pageToken), 'base64url').toString());
+      if (!m) fail('invalid_request', { detail: 'pageToken is not valid' });
+      offset = Number((m as RegExpExecArray)[1]);
+    }
+    const historyLength = this.historyLength(prm.historyLength);
+    const { tasks, total } = await this.repo.listTasks({
+      storeId: p.storeId,
+      ...(prm.contextId !== undefined ? { contextId: prm.contextId as string } : {}),
+      ...(prm.status !== undefined ? { state: prm.status as TaskState } : {}),
+      ...(after !== undefined ? { updatedAfter: after } : {}),
+      offset,
+      limit: pageSize as number,
+    });
+    const own = tasks.filter((t) => t.clientId === p.clientId);
+    const next = offset + (pageSize as number) < total ? Buffer.from(`o:${offset + (pageSize as number)}`).toString('base64url') : '';
+    return {
+      tasks: await Promise.all(own.map((t) => this.snapshot(t, { historyLength, includeArtifacts: prm.includeArtifacts === true }))),
+      nextPageToken: next,
+      pageSize,
+      totalSize: total,
+    };
+  }
+
+  private params(v: unknown, allowed: readonly string[]): Rec {
+    if (!isRec(v)) return fail('invalid_request', { detail: 'params must be an object' });
+    for (const k of Object.keys(v)) if (!allowed.includes(k)) fail('invalid_request', { detail: `unknown field ${k} in params` });
+    return v;
+  }
+
+  private historyLength(v: unknown): number | undefined {
+    if (v === undefined) return undefined;
+    if (!Number.isInteger(v) || (v as number) < 0) fail('invalid_request', { detail: 'historyLength must be a non-negative integer' });
+    return v as number;
+  }
+
+  sweep(): Promise<number> {
+    return this.serial(async () => {
+      const now = this.now();
+      const due = await this.repo.waitingSince(now - this.pauseAfterMs);
+      for (const t of due) {
+        await this.repo.tx(async () => {
+          t.paused = true;
+          t.pausedAt = now;
+          t.updatedAt = now;
+          await this.repo.putTask(t);
+          await this.emit(t, this.statusEvent(t, { [this.metaKey]: { paused: true, pausedAt: iso(now) } }));
+        });
+        setImmediate(() => this.dispatch(t.id, { kind: 'pause' }));
+      }
+      return due.length;
+    });
+  }
+
+  async waitSettled(taskId: string, timeoutMs: number): Promise<void> {
+    const t = await this.repo.getTask(taskId);
+    if (!t || settled(t.state)) return;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(done, timeoutMs);
+      const off = this.subscribe(taskId, (_ev, task) => {
+        if (settled(task.state)) done();
+      });
+      function done(): void {
+        clearTimeout(timer);
+        off();
+        resolve();
+      }
+    });
+  }
+}
+
+export { A2aError };

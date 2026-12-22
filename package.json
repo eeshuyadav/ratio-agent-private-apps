@@ -11,7 +11,12 @@
     "starter:pack": "node src/tools/pack-starter.ts",
     "smoke": "node --env-file-if-exists=.env test/smoke.ts",
     "typecheck": "tsc --noEmit",
-    "template:build": "node --env-file-if-exists=.env src/tools/build-template.ts"
+    "template:build": "node --env-file-if-exists=.env src/tools/build-template.ts",
+    "a2a:start": "npm --prefix a2a start",
+    "a2a:test": "npm --prefix a2a test",
+    "a2a:typecheck": "npm --prefix a2a run typecheck",
+    "memory:typecheck": "tsc -p builder-memory --noEmit",
+    "memory:test": "node --test builder-memory/test/*.test.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1178.0",
