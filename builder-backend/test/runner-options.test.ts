@@ -21,8 +21,8 @@ test('options use dontAsk with an explicit allow list, never bypass', () => {
   const o = buildOptions(runnerSpec(), { abort: new AbortController(), sessionStore: store, onDeny: () => undefined, parentEnv });
   assert.equal(o.permissionMode, 'dontAsk');
   assert.equal(o.allowDangerouslySkipPermissions, undefined);
-  assert.deepEqual(o.allowedTools, ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Bash', 'TodoWrite', 'mcp__builder__emit_message', 'mcp__builder__record_memory', 'mcp__builder__request_provisioning', 'mcp__builder__run_checks']);
-  assert.deepEqual(o.tools, ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Bash', 'TodoWrite']);
+  assert.deepEqual(o.allowedTools, ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Bash', 'Skill', 'TodoWrite', 'mcp__builder__emit_message', 'mcp__builder__record_memory', 'mcp__builder__request_provisioning', 'mcp__builder__run_checks']);
+  assert.deepEqual(o.tools, ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Bash', 'Skill', 'TodoWrite']);
   for (const t of ['WebFetch', 'WebSearch', 'Task']) assert.ok(o.disallowedTools?.includes(t));
   assert.deepEqual(o.skills, [...SKILL_NAMES]);
   assert.equal(o.strictMcpConfig, true);

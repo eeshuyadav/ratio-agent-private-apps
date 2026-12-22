@@ -11,7 +11,7 @@ export interface OptionDeps {
   readonly parentEnv?: NodeJS.ProcessEnv;
 }
 
-export const BASE_TOOLS: readonly string[] = BUILTIN_TOOLS.filter((t) => t !== 'Skill');
+export const BASE_TOOLS: readonly string[] = [...BUILTIN_TOOLS];
 export const ALLOWED_TOOLS: readonly string[] = [...BASE_TOOLS, ...MCP_TOOLS.map(mcpToolId)];
 
 export function buildOptions(spec: TurnSpec, deps: OptionDeps): Options {

@@ -2,7 +2,7 @@ import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import type { HookCallback, HookJSONOutput } from '@anthropic-ai/claude-agent-sdk';
-import { type DenyClass, type FenceScope, MCP_SERVER_NAME, MCP_TOOLS } from './protocol.ts';
+import { type DenyClass, type FenceScope, MCP_SERVER_NAME, MCP_TOOLS, SKILL_NAMES } from './protocol.ts';
 
 export type Verdict = { readonly ok: true } | { readonly ok: false; readonly cls: DenyClass };
 
@@ -213,7 +213,7 @@ export function judgeToolCall(scope: FenceScope, tool: unknown, input: unknown):
     case 'Bash':
       return judgeBash(scope, roots, input);
     case 'Skill':
-      return typeof input.skill === 'string' && /^[a-z0-9:_-]{1,64}$/.test(input.skill) ? ALLOW : deny('bad_arg');
+      return typeof input.skill === 'string' && (SKILL_NAMES as readonly string[]).includes(input.skill) ? ALLOW : deny('bad_arg');
     case 'TodoWrite':
       return Array.isArray(input.todos) && !tooLarge(input) ? ALLOW : deny('bad_arg');
     default:

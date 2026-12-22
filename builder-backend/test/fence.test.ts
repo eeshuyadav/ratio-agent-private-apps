@@ -39,6 +39,7 @@ test('workspace reads, writes, edits, globs and greps are allowed', () => {
   allow('Bash', { command: 'npm test && node --version', description: 'run tests' });
   allow('Bash', { command: `ls ${ws}/src > /dev/null` });
   allow('Skill', { skill: 'builder' });
+  denied('Skill', { skill: 'claude-api' }, 'bad_arg');
   allow('TodoWrite', { todos: [{ content: 'x', status: 'pending', activeForm: 'x' }] });
   allow('mcp__builder__emit_message', { message: { kind: 'progress', text: 'hi' } });
 });
