@@ -12,32 +12,34 @@ export function spentUsd(projectId: string): number {
   return r.s;
 }
 
-function record(projectId: string, model: string | null, input: number, output: number): void {
-  const cost = (input * cfg.priceInPerMTok + output * cfg.priceOutPerMTok) / 1_000_000;
-  db.prepare(
-    'INSERT INTO usage (project_id, model, input_tokens, output_tokens, cost_usd, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-  ).run(projectId, model, input, output, cost, Date.now());
+type Usage = { model: string | null; input: number; cacheWrite: number; cacheRead: number; output: number };
+
+export function costUsd(u: Usage, priceIn = cfg.priceInPerMTok, priceOut = cfg.priceOutPerMTok): number {
+  return ((u.input + u.cacheWrite * 1.25 + u.cacheRead * 0.1) * priceIn + u.output * priceOut) / 1_000_000;
 }
 
-function usageFrom(text: string, streamed: boolean): { model: string | null; input: number; output: number } {
-  let model: string | null = null;
-  let input = 0;
-  let output = 0;
+function record(projectId: string, u: Usage): void {
+  db.prepare(
+    'INSERT INTO usage (project_id, model, input_tokens, output_tokens, cost_usd, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+  ).run(projectId, u.model, u.input + u.cacheWrite + u.cacheRead, u.output, costUsd(u), Date.now());
+}
+
+export function usageFrom(text: string, streamed: boolean): Usage {
+  const u: Usage = { model: null, input: 0, cacheWrite: 0, cacheRead: 0, output: 0 };
   const take = (o: { model?: string; usage?: Record<string, number> } | undefined) => {
     if (!o) return;
-    if (o.model) model = o.model;
-    const u = o.usage ?? {};
-    input = Math.max(
-      input,
-      (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0),
-    );
-    output = Math.max(output, u.output_tokens ?? 0);
+    if (o.model) u.model = o.model;
+    const g = o.usage ?? {};
+    u.input = Math.max(u.input, g.input_tokens ?? 0);
+    u.cacheWrite = Math.max(u.cacheWrite, g.cache_creation_input_tokens ?? 0);
+    u.cacheRead = Math.max(u.cacheRead, g.cache_read_input_tokens ?? 0);
+    u.output = Math.max(u.output, g.output_tokens ?? 0);
   };
   if (!streamed) {
     try {
       take(JSON.parse(text));
     } catch {}
-    return { model, input, output };
+    return u;
   }
   for (const line of text.split('\n')) {
     if (!line.startsWith('data:')) continue;
@@ -47,7 +49,7 @@ function usageFrom(text: string, streamed: boolean): { model: string | null; inp
       if (ev.type === 'message_delta') take({ usage: ev.usage });
     } catch {}
   }
-  return { model, input, output };
+  return u;
 }
 
 export async function handleLlm(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
@@ -115,6 +117,6 @@ export async function handleLlm(req: IncomingMessage, res: ServerResponse, path:
   res.end();
   if (upstream.ok && path.includes('/messages')) {
     const u = usageFrom(seen, streamed);
-    if (u.input || u.output) record(projectId, u.model, u.input, u.output);
+    if (u.input || u.cacheWrite || u.cacheRead || u.output) record(projectId, u);
   }
 }
