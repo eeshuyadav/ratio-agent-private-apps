@@ -1,5 +1,6 @@
+import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +14,7 @@ import { FsStorage } from '../../builder-memory/src/fsStorage.ts';
 import { BuilderMemory } from '../../builder-memory/src/memory.ts';
 import { type FakeTurnContext, SdkBuilderBackend, type SdkBackendOptions } from '../src/backend.ts';
 import { CallbackServer } from '../src/callbackServer.ts';
-import { loadKit } from '../src/kit.ts';
+import { type Kit, loadKit, packKit } from '../src/kit.ts';
 import { SqliteBuilderRepository } from '../src/repo.ts';
 import type { FakeScript, FakeStep } from '../src/runner/protocol.ts';
 import { LocalProcessSandboxProvider, type SandboxProvider } from '../src/sandbox.ts';
@@ -108,10 +109,20 @@ export interface World {
   send(data: unknown, taskId?: string): Promise<string>;
   approve(cardId: string, hash: string, taskId: string): Promise<string>;
   openCard(taskId: string): Promise<BuilderOutput>;
+  restartBackend(): Promise<void>;
   close(): Promise<void>;
 }
 
-export async function world(o: { script?: (c: FakeTurnContext) => FakeScript; backend?: Partial<SdkBackendOptions>; sandboxes?: (local: LocalProcessSandboxProvider) => SandboxProvider; pauseAfterMs?: number } = {}): Promise<World> {
+export function bakeKit(kit: Kit, dir: string): string {
+  mkdirSync(dir, { recursive: true });
+  const archive = path.join(dir, '.kit.tgz');
+  writeFileSync(archive, packKit(kit));
+  execFileSync('tar', ['-xzf', archive, '-C', dir]);
+  rmSync(archive);
+  return dir;
+}
+
+export async function world(o: { script?: (c: FakeTurnContext) => FakeScript; backend?: Partial<SdkBackendOptions>; sandboxes?: (local: LocalProcessSandboxProvider) => SandboxProvider; pauseAfterMs?: number; bakedKit?: boolean } = {}): Promise<World> {
   const dir = mkdtempSync(path.join(tmpdir(), 'builder-backend-'));
   const storage = new FsStorage(path.join(dir, 'memory'));
   const memory = new BuilderMemory({ storage });
@@ -120,16 +131,18 @@ export async function world(o: { script?: (c: FakeTurnContext) => FakeScript; ba
   const registry = new TurnRegistry();
   const server = new CallbackServer({ repo, tokens, registry, adminToken: 'admin-token-for-tests' });
   const callbackUrl = await server.listen(0);
-  const local = new LocalProcessSandboxProvider(path.join(dir, 'sandboxes'), { templateDir: STARTER_DIR });
+  const kit = loadKit(KIT_DIR);
+  const local = new LocalProcessSandboxProvider(path.join(dir, 'sandboxes'), { templateDir: STARTER_DIR, ...(o.bakedKit ? { bakedKit: bakeKit(kit, path.join(dir, 'opt-builder-kit')) } : {}) });
   const traces: TurnTrace[] = [];
-  const backend = new SdkBuilderBackend({
+  const provider = o.sandboxes ? o.sandboxes(local) : local;
+  const make = () => new SdkBuilderBackend({
     repo,
     memory,
     storage,
-    sandboxes: o.sandboxes ? o.sandboxes(local) : local,
+    sandboxes: provider,
     tokens,
     registry,
-    kit: loadKit(KIT_DIR),
+    kit,
     callbackBaseUrl: callbackUrl,
     llmBaseUrl: 'http://127.0.0.1:9/llm',
     fakeScript: o.script ?? happyScript,
@@ -137,11 +150,12 @@ export async function world(o: { script?: (c: FakeTurnContext) => FakeScript; ba
     onTrace: (t) => traces.push(t),
     ...o.backend,
   });
+  let backend = make();
   const outputs: BuilderOutput[] = [];
   const steps: StepInput[] = [];
   const dash = dashboard();
   const wrapped = {
-    name: backend.name,
+    name: 'claude-agent-sdk',
     handle: (input: Parameters<SdkBuilderBackend['handle']>[0], ctx: Parameters<SdkBuilderBackend['handle']>[1]) =>
       backend.handle(input, {
         ...ctx,
@@ -168,7 +182,9 @@ export async function world(o: { script?: (c: FakeTurnContext) => FakeScript; ba
   return {
     dir,
     engine,
-    backend,
+    get backend() {
+      return backend;
+    },
     repo,
     memory,
     storage,
@@ -192,6 +208,10 @@ export async function world(o: { script?: (c: FakeTurnContext) => FakeScript; ba
       if (!t?.open) throw new Error('no open card');
       const a = (await engine.repo.artifacts(taskId)).find((x) => x.metadata.kind === t.open!.kind && x.artifactId.endsWith(t.open!.id));
       return a!.parts[0]!.data as BuilderOutput;
+    },
+    restartBackend: async () => {
+      await backend.shutdown();
+      backend = make();
     },
     close: async () => {
       await backend.shutdown();
