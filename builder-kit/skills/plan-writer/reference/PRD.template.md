@@ -21,7 +21,7 @@ Plan hash: <hash> | Plan version: <n> | Runtime data: tables or dynamodb
 ```json
 "data": { "tier": "starter", "indexes": [], "entities": {} }
 ```
-Current shape while `runtime.data == "tables"`: <table names and ids>.
+Current shape while data is `tables` (see `docs/runtime-status.md`): <table names and ids>.
 
 ## Handlers
 | Handler | Kind | Trigger | Reads | Writes | Idempotent by |

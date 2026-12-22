@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildPromptBlock, containsSecret, MemoryError, redactSecrets, validateState } from '../src/index.ts';
+import { buildPromptBlock, containsSecret, initialWork, MemoryError, redactSecrets, validateState } from '../src/index.ts';
 import { encodeDecisions, parseDecisions } from '../src/entries.ts';
 
 const SECRETS = [
@@ -63,6 +63,7 @@ const baseState = {
   openQuestion: null,
   kitVersion: '1.0.0',
   a2a: { taskId: null, contextId: null },
+  work: initialWork(),
   createdAt: '2026-12-01T00:00:00.000Z',
   updatedAt: '2026-12-01T00:00:00.000Z',
   lastTurnAt: null,
@@ -70,7 +71,7 @@ const baseState = {
 };
 
 test('validateState accepts every known phase and rejects unknown ones', () => {
-  for (const phase of ['intake', 'discovery', 'plan_pending', 'building', 'testing', 'publish_pending', 'live', 'failed']) {
+  for (const phase of ['intake', 'discovery', 'plan_pending', 'building', 'reviewing', 'testing', 'publish_pending', 'publishing', 'live', 'failed']) {
     assert.equal(validateState({ ...baseState, phase }).phase, phase);
   }
   assert.equal(validateState({ ...baseState, phase: 'paused', pausedFrom: 'building' }).phase, 'paused');
@@ -83,6 +84,9 @@ test('validateState accepts every known phase and rejects unknown ones', () => {
   bad({ ...baseState, createdAt: 'yesterday' });
   bad({ ...baseState, openQuestion: { id: 'q', text: 'x', options: 'yes', askedAt: baseState.createdAt } });
   bad({ ...baseState, merchant: { storeId: 's1', mid: null, extra: 1 } });
+  bad({ ...baseState, work: { ...initialWork(), mode: 'rewrite' } });
+  bad({ ...baseState, work: { ...initialWork(), gates: {} } });
+  bad({ ...baseState, work: { ...initialWork(), release: { ...initialWork().release, version: '3' } } });
   const { lastTurnId: _, ...missing } = baseState;
   bad(missing);
 });

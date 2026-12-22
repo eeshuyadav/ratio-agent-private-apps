@@ -13,7 +13,7 @@ conversation runs end to end today.
 ```sh
 cd a2a
 npm install
-npm test                 # node --test, 21 tests
+npm test                 # node --test, 24 tests
 npm run typecheck
 npm start                # listens on A2A_HOST:A2A_PORT (127.0.0.1:8787)
 ```
@@ -49,7 +49,7 @@ It imports `src/a2a/a2a-client.ts` and `src/kalp/kalp-auth.ts` from that checkou
 | --- | --- |
 | `src/server.ts` | node:http routes: agent card, token endpoint, JSON-RPC, SSE |
 | `src/auth.ts` | client_credentials with an EdDSA client assertion; opaque bearer tokens |
-| `src/contract.ts` | Strict parsing of Arya's messages and validation of every builder output |
+| `src/contract.ts` | Strict parsing of Arya's messages and validation of every builder output, on the shared `contract/` |
 | `src/engine.ts` | Task state machine, idempotency, approvals, pause sweep, events |
 | `src/approval.ts` | Dashboard approval signature check |
 | `src/store.ts` | `Repository` interface and the SQLite implementation (`node:sqlite`) |
@@ -83,6 +83,14 @@ Every task snapshot carries `metadata.contractVersion` and `metadata.builder`:
 
 ## Contract
 
+The message types, limits, turn input, STATE.json shape and hashes live in the
+repo's shared `contract/` folder (`contract/README.md`). `src/types.ts`
+re-exports the message types from there, `src/contract.ts` takes its limits,
+id patterns and `planHash` from there, and `src/approval.ts` signs over its
+`approvalMessage`. `contract/schema/messages.schema.json` describes the same
+shapes as JSON Schema; `contract/test/consistency.test.ts` checks that this
+server and the schema accept and refuse the same examples.
+
 ### Arya to builder
 
 Each message has exactly one part. Typed messages are a data part `{ "data": { "kind": ... } }`.
@@ -115,13 +123,13 @@ that change the state are also sent as the task's `status.message`.
 | kind | artifactId | Fields | State |
 | --- | --- | --- | --- |
 | `question` | `question-<questionId>` | `questionId`, `text`, `options` (2 to 5 of `{id, label}`), `allowFreeText`, `multiSelect?`, `why` | `input-required` |
-| `plan_card` | `plan-<cardId>` | `cardId`, `planHash`, `shopperSees[]`, `merchantControls[]`, `storeData {reads[], changes[]}`, `wontDo[]` | `input-required` |
+| `plan_card` | `plan-<cardId>` | `cardId`, `planHash` (sha256 hex, see Hashes), `shopperSees[]`, `merchantControls[]`, `storeData {reads[], changes[]}`, `wontDo[]` | `input-required` |
 | `progress` | `progress` | `text` (one line) | `working` |
 | `preview` | `preview` | `url`, `expiresAt` | `working` |
 | `test_report` | `test-report` | `passed`, `items[] {name, type: screen or flow, result: pass or fail, screenshots[], note?}` | `working` |
-| `publish_card` | `publish-<cardId>` | `cardId`, `version`, `versionHash`, `goesLive[]`, `canAccess[]` | `input-required` |
+| `publish_card` | `publish-<cardId>` | `cardId`, `version` (`MAJOR.MINOR.PATCH`), `versionHash` (sha256 hex), `goesLive[]`, `canAccess[]` | `input-required` |
 | `install_ready` | `install-ready` | `version`, `installUrl?` (first publish only) | `working` |
-| `done` | `done` | `summary` (merchant's words), `changes[]`, `version` | `completed` |
+| `done` | `done` | `summary` (merchant's words), `changes[]`, `version` (semver or `null`) | `completed` |
 | `problem` | `problem` | `what`, `next`, `retrying` | `failed`, or `working` if `retrying` |
 
 ### Rules the server enforces
@@ -137,7 +145,17 @@ that change the state are also sent as the task's `status.message`.
 - A task in `input-required` for 30 minutes is marked `paused` (persisted; the backend gets a `pause` event to release
   its sandbox). The next answer or approval clears it and reaches the backend with `resumed: true`.
 - `install_ready` only for an approved publish of that version, and only when the app has never been published.
-- Every output is validated (lengths, list sizes, https links) before it reaches Arya.
+- Every output is validated (lengths, list sizes, https links, no unknown fields) before it reaches Arya.
+- A `plan_card` is refused unless `planHash` equals `planHash(card)` from `contract/src/hash.ts`, so the hash the
+  dashboard signs is always the hash of what the merchant saw. `versionHash` must be a sha256 hex string.
+- A `test_report` with `passed: true` and a failing item is refused.
+
+### Hashes
+
+- `planHash` = sha256 hex of the canonical JSON (keys sorted, no whitespace) of
+  `{shopperSees, merchantControls, storeData: {reads, changes}, wontDo}`.
+- `versionHash` = sha256 hex of the canonical JSON of `{planHash, version, manifestSha256, bundleSha256}`. The server
+  cannot recompute it; the backend must.
 
 ### Errors
 
@@ -278,9 +296,17 @@ outside it. The wire shapes follow the spec and are checked against Arya's real 
 ## Plugging in the real builder
 
 `BuilderBackend.handle(input, ctx)` receives one event (`new_request`, `answer`, `approval`, `cancel`, `pause`) and
-calls `ctx.emit(output)` for each output. `ctx` carries the task id, `appId`, merchant, intent, the published
-version, an `AbortSignal` (aborted on cancel), and `ctx.memory`, the per-app memory seam for `.builder/STATE.json`,
-`PLAN.md` and `DECISIONS.md` (SQLite today).
+calls `ctx.emit(output)` for each output. `ctx` carries the task id, a `turnId`, `appId`, merchant, intent, the
+published version, an `AbortSignal` (aborted on cancel), and `ctx.memory`, the per-app memory seam for
+`.builder/STATE.json`, `.builder/PLAN.md` and `.builder/DECISIONS.md` (SQLite today). The event plus those fields is
+the shared turn input (`contract/schema/turn-input.schema.json`, `toTurnInput`).
+
+- `turnId` is the A2A `messageId` when it is a safe memory id, otherwise `msg-<sha256 prefix>`; pause and cancel get
+  `pause-<taskId>-<ms>` and `cancel-<taskId>`. It is stable across retries, so it can be the `builder-memory` turn id.
+- An `approval` event reaches the backend only after the signature, store, age and hash checks, and always carries
+  `verified: true` and the open card's hash. The backend should then call `builder-memory`'s `recordApproval`.
+- The scripted fake writes a STATE.json that matches `contract/schema/state.schema.json` and computes both hashes with
+  the shared functions.
 
 Next steps:
 
@@ -288,8 +314,9 @@ Next steps:
 2. Write a `ClaudeCodeBackend`: on `new_request`, start or resume an E2B sandbox and a Claude Code session for the
    `appId` (reuse `src/services/runner.ts`), load memory, and map the session's structured outputs to the output
    kinds above; on `pause`, persist memory and pause the sandbox; on `cancel`, stop the session.
-3. Compute `planHash` and `versionHash` from the plan file and the built bundle, so the signed hash pins exactly
-   what was approved; publish through the developer portal only after an approved `publish_card`.
+3. Compute `planHash` with `contract/src/hash.ts` from the card and `versionHash` from the plan hash, version,
+   manifest and bundle, so the signed hash pins exactly what was approved; publish through the developer portal only
+   after an approved `publish_card`.
 4. Swap `SqliteRepository` for Postgres or DynamoDB behind `Repository`, and run the engine's serial queue per task
    with a row lock or conditional write when there is more than one instance.
 5. Select the backend by env in `src/main.ts`.

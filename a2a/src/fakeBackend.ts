@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { type AppState, canonicalJson, initialWork, type Phase, planHash, sha256Hex, STATE_SCHEMA_VERSION, versionHash, type Work } from '../../contract/src/index.ts';
 import type { BuilderBackend, BuilderContext, BuilderInput } from './backend.ts';
 
 interface FakeState {
@@ -7,9 +7,12 @@ interface FakeState {
   revisions: string[];
   planRound: number;
   publishRound: number;
+  phase: Phase;
+  work: Work;
+  createdAt: string | null;
 }
 
-const sha = (v: unknown): string => createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const STATE_FILE = '.builder/STATE.json';
 
 function nextVersion(published: string | null): string {
   if (!published) return '1.0.0';
@@ -40,20 +43,44 @@ export class ScriptedFakeBackend implements BuilderBackend {
     if (ctx.signal.aborted) throw new Error('canceled');
   }
 
-  private async load(ctx: BuilderContext): Promise<FakeState> {
-    const raw = await ctx.memory.read('.builder/STATE.json');
-    return raw ? (JSON.parse(raw) as FakeState) : { request: '', audience: null, revisions: [], planRound: 0, publishRound: 0 };
+  private readonly scratch = new Map<string, FakeState>();
+
+  private load(ctx: BuilderContext): FakeState {
+    const s = this.scratch.get(ctx.appId) ?? { request: '', audience: null, revisions: [], planRound: 0, publishRound: 0, phase: 'intake', work: initialWork(ctx.intent === 'app.edit' ? 'change' : 'new'), createdAt: null };
+    this.scratch.set(ctx.appId, s);
+    return s;
   }
 
   private save(ctx: BuilderContext, s: FakeState): Promise<void> {
-    return ctx.memory.write('.builder/STATE.json', JSON.stringify(s));
+    const at = new Date(this.now()).toISOString();
+    s.createdAt ??= at;
+    s.work.attempts.turns++;
+    const state: AppState = {
+      schemaVersion: STATE_SCHEMA_VERSION,
+      appId: ctx.appId,
+      phase: s.phase,
+      pausedFrom: null,
+      merchant: { storeId: ctx.merchant.storeId, mid: ctx.merchant.mid },
+      liveVersion: null,
+      draftVersion: null,
+      openQuestion: null,
+      kitVersion: 'fake-0.0.0',
+      a2a: { taskId: ctx.taskId, contextId: ctx.appId },
+      work: s.work,
+      createdAt: s.createdAt,
+      updatedAt: at,
+      lastTurnAt: at,
+      lastTurnId: ctx.turnId,
+    };
+    return ctx.memory.write(STATE_FILE, `${JSON.stringify(state, null, 2)}\n`);
   }
 
   async handle(input: BuilderInput, ctx: BuilderContext): Promise<void> {
-    const s = await this.load(ctx);
+    const s = this.load(ctx);
     switch (input.kind) {
       case 'new_request':
         s.request = input.text;
+        s.phase = 'discovery';
         await this.save(ctx, s);
         await this.step(ctx);
         await ctx.emit({ kind: 'progress', text: 'Reading your request' });
@@ -78,8 +105,21 @@ export class ScriptedFakeBackend implements BuilderBackend {
         await this.step(ctx);
         return this.plan(ctx, s);
       case 'approval':
-        if (input.cardKind === 'plan_card') return input.decision === 'approve' ? this.build(ctx, s) : this.revise(ctx);
-        return input.decision === 'approve' ? this.publish(ctx, s) : this.keepPrivate(ctx);
+        if (!input.verified) throw new Error('approval was not verified');
+        if (input.cardKind === 'plan_card') {
+          if (input.decision !== 'approve') return this.revise(ctx);
+          if (input.hash !== s.work.plan.hash) throw new Error('approval is not for the current plan');
+          s.work.plan.approvedHash = input.hash;
+          s.phase = 'building';
+          await this.save(ctx, s);
+          return this.build(ctx, s);
+        }
+        if (input.decision !== 'approve') return this.keepPrivate(ctx);
+        if (input.hash !== s.work.release.hash || s.work.plan.approvedHash !== s.work.plan.hash) throw new Error('approval is not for the current release');
+        s.work.release.approvedHash = input.hash;
+        s.phase = 'publishing';
+        await this.save(ctx, s);
+        return this.publish(ctx, s);
       case 'cancel':
       case 'pause':
         return;
@@ -95,10 +135,15 @@ export class ScriptedFakeBackend implements BuilderBackend {
       storeData: { reads: ['Product titles', 'Collections'], changes: [] as string[] },
       wontDo: ['Change prices', 'Touch checkout', 'Email shoppers'],
     };
-    await ctx.memory.write('PLAN.md', `# Plan ${s.planRound}\n\n${plan.shopperSees.join('\n')}\n`);
+    await ctx.memory.write('.builder/PLAN.md', `# Plan ${s.planRound}\n\n${plan.shopperSees.join('\n')}\n`);
     await ctx.emit({ kind: 'progress', text: 'Drafting the plan' });
     await this.step(ctx);
-    await ctx.emit({ kind: 'plan_card', cardId: `plan-${s.planRound}`, planHash: sha([s.request, s.revisions, plan]), ...plan });
+    const cardId = `plan-${s.planRound}`;
+    const hash = planHash(plan);
+    s.work.plan = { cardId, hash, approvedHash: null };
+    s.phase = 'plan_pending';
+    await this.save(ctx, s);
+    await ctx.emit({ kind: 'plan_card', cardId, planHash: hash, ...plan });
   }
 
   private async revise(ctx: BuilderContext): Promise<void> {
@@ -117,7 +162,7 @@ export class ScriptedFakeBackend implements BuilderBackend {
   }
 
   private async build(ctx: BuilderContext, s: FakeState): Promise<void> {
-    await ctx.memory.write('DECISIONS.md', `Plan ${s.planRound} approved\n`);
+    await ctx.memory.write('.builder/DECISIONS.md', `Plan ${s.planRound} approved\n`);
     await this.step(ctx);
     await ctx.emit({ kind: 'progress', text: 'Building the app' });
     await this.step(ctx);
@@ -134,14 +179,18 @@ export class ScriptedFakeBackend implements BuilderBackend {
       ],
     });
     s.publishRound++;
-    await this.save(ctx, s);
     const version = nextVersion(ctx.publishedVersion);
+    const cardId = `publish-${s.publishRound}`;
+    const hash = versionHash({ planHash: s.work.plan.hash as string, version, manifestSha256: sha256Hex(canonicalJson({ appId: ctx.appId, version })), bundleSha256: sha256Hex(canonicalJson([s.request, s.audience, s.revisions])) });
+    s.work.release = { cardId, version, hash, approvedHash: null, testsPassed: true };
+    s.phase = 'publish_pending';
+    await this.save(ctx, s);
     await this.step(ctx);
     await ctx.emit({
       kind: 'publish_card',
-      cardId: `publish-${s.publishRound}`,
+      cardId,
       version,
-      versionHash: sha([ctx.appId, version, s.planRound]),
+      versionHash: hash,
       goesLive: ['Home page banner for your store only'],
       canAccess: ['Read products', 'Read collections'],
     });
@@ -156,6 +205,8 @@ export class ScriptedFakeBackend implements BuilderBackend {
       await ctx.emit({ kind: 'install_ready', version });
     }
     await this.step(ctx);
+    s.phase = 'live';
+    await this.save(ctx, s);
     await ctx.emit({ kind: 'done', summary: `Your banner for ${s.audience ?? 'every shopper'} is live on your store.`, changes: ['Added a home page banner'], version });
   }
 

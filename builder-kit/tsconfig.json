@@ -11,6 +11,6 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["checks/**/*.ts", "protocol/**/*.ts", "evals/**/*.ts", "contract/**/*.d.ts"],
+  "include": ["checks/**/*.ts", "protocol/**/*.ts", "evals/**/*.ts", "platform/**/*.d.ts"],
   "exclude": ["checks/test/fixtures/leaky"]
 }

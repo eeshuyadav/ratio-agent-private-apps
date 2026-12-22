@@ -98,10 +98,12 @@ try {
   const { slug } = stageBackend(path.join(work, "apps"), path.join(runtime, "shim/src/shim.ts"));
   console.log(`staged ${slug} in ${work}; mysql :${dbPort}, platform :${platformPort}, gateway :${gatewayPort}, runner :${runnerPort}`);
 
+  const stubAccess = "local-access";
+  const stubRefresh = "local-refresh";
   fakeRatio = createHttpServer((req, res) => {
     if (req.method === "POST" && req.url === "/api/v1/oauth/token") {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ access_token: "local-access", refresh_token: "local-refresh", expires_in: 3600, merchant_id: mid }));
+      res.end(JSON.stringify({ access_token: stubAccess, refresh_token: stubRefresh, expires_in: 3600, merchant_id: mid }));
       return;
     }
     res.writeHead(404).end();

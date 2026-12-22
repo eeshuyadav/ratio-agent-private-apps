@@ -1,0 +1,246 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contract/schema/turn-input.schema.json",
+  "title": "What the builder backend receives per turn: the BuilderInput event plus the BuilderContext fields the a2a engine passes",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "taskId",
+    "turnId",
+    "appId",
+    "merchant",
+    "intent",
+    "publishedVersion",
+    "event"
+  ],
+  "properties": {
+    "taskId": {
+      "type": "string",
+      "pattern": "^[!-~]{1,128}$"
+    },
+    "turnId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    "appId": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{2,63}$"
+    },
+    "merchant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "storeId",
+        "mid",
+        "userId"
+      ],
+      "properties": {
+        "storeId": {
+          "type": "string",
+          "pattern": "^[!-~]{1,128}$"
+        },
+        "mid": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[!-~]{1,128}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "userId": {
+          "type": "string",
+          "pattern": "^[!-~]{1,128}$"
+        }
+      }
+    },
+    "intent": {
+      "enum": [
+        "app.build",
+        "app.edit"
+      ]
+    },
+    "publishedVersion": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "event": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "text",
+            "storeFacts",
+            "isNewApp"
+          ],
+          "properties": {
+            "kind": {
+              "const": "new_request"
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000,
+              "pattern": "\\S"
+            },
+            "storeFacts": {
+              "type": "object"
+            },
+            "isNewApp": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "questionId",
+            "optionIds",
+            "text",
+            "resumed"
+          ],
+          "properties": {
+            "kind": {
+              "const": "answer"
+            },
+            "questionId": {
+              "type": "string",
+              "pattern": "^[!-~]{1,128}$"
+            },
+            "optionIds": {
+              "type": "array",
+              "maxItems": 5,
+              "items": {
+                "type": "string",
+                "pattern": "^[!-~]{1,128}$"
+              }
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4000,
+                  "pattern": "\\S"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "resumed": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "cardKind",
+            "cardId",
+            "hash",
+            "decision",
+            "verified",
+            "resumed"
+          ],
+          "properties": {
+            "kind": {
+              "const": "approval"
+            },
+            "cardKind": {
+              "enum": [
+                "plan_card",
+                "publish_card"
+              ]
+            },
+            "cardId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            },
+            "hash": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "decision": {
+              "enum": [
+                "approve",
+                "reject"
+              ]
+            },
+            "verified": {
+              "const": true
+            },
+            "resumed": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "properties": {
+            "kind": {
+              "const": "cancel"
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4000,
+                  "pattern": "\\S"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "const": "pause"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "const": "continue"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

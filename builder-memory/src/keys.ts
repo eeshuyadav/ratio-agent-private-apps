@@ -1,20 +1,12 @@
+import { APP_ID, MEMORY_DIR, MEMORY_FILES, type MemoryFileKey, SAFE_ID } from '../../contract/src/index.ts';
 import { MemoryError } from './errors.ts';
 
-const APP_ID = /^[a-z0-9][a-z0-9_-]{2,63}$/;
-const TURN_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const TURN_ID = SAFE_ID;
+const ID = SAFE_ID;
 
-export const MEMORY_FILES = {
-  state: 'STATE.json',
-  plan: 'PLAN.md',
-  prd: 'PRD.md',
-  decisions: 'DECISIONS.md',
-  changelog: 'CHANGELOG.md',
-  conversation: 'conversation.md',
-  lease: 'LEASE.json',
-} as const;
+export { MEMORY_FILES };
 
-export type MemoryFile = keyof typeof MEMORY_FILES;
+export type MemoryFile = MemoryFileKey;
 
 export function assertAppId(appId: unknown): asserts appId is string {
   if (typeof appId !== 'string' || !APP_ID.test(appId)) {
@@ -48,7 +40,7 @@ export const appPrefix = (appId: string): string => {
   return safeKey('apps', appId);
 };
 
-export const memoryKey = (appId: string, file: MemoryFile): string => `${appPrefix(appId)}/${safeKey('.builder', MEMORY_FILES[file])}`;
+export const memoryKey = (appId: string, file: MemoryFile): string => `${appPrefix(appId)}/${safeKey(MEMORY_DIR, MEMORY_FILES[file])}`;
 export const draftPrefix = (appId: string): string => `${appPrefix(appId)}/draft/`;
 export const releasesPrefix = (appId: string): string => `${appPrefix(appId)}/releases/`;
 

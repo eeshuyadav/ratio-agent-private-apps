@@ -1,0 +1,27 @@
+{
+  "kind": "test_report",
+  "passed": true,
+  "items": [
+    {
+      "name": "Repeat buyer sees 10% off in the cart",
+      "type": "flow",
+      "result": "pass",
+      "screenshots": [
+        "https://preview.example.test/app_7f3a9c/shots/ac1.png"
+      ]
+    },
+    {
+      "name": "First-time shopper sees no discount",
+      "type": "flow",
+      "result": "pass",
+      "screenshots": [],
+      "note": "New buyer; no note, no discount"
+    },
+    {
+      "name": "Settings screen",
+      "type": "screen",
+      "result": "pass",
+      "screenshots": []
+    }
+  ]
+}

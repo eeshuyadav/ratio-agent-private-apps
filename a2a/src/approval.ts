@@ -1,20 +1,13 @@
 import { createPublicKey, verify, type KeyObject } from 'node:crypto';
+import { APPROVAL_DOMAIN, approvalMessage, type ApprovalFields } from '../../contract/src/index.ts';
 import type { Approval } from './types.ts';
 
-export const APPROVAL_DOMAIN = 'ratio-builder-approval/v1';
+export { APPROVAL_DOMAIN, type ApprovalFields };
 const MAX_AGE_MS = 10 * 60_000;
 const SKEW_MS = 60_000;
 
-export interface ApprovalFields {
-  readonly cardId: string;
-  readonly hash: string;
-  readonly decision: 'approve' | 'reject';
-  readonly storeId: string;
-  readonly signedAt: string;
-}
-
 export function approvalPayload(f: ApprovalFields): Buffer {
-  return Buffer.from([APPROVAL_DOMAIN, f.cardId, f.hash, f.decision, f.storeId, f.signedAt].join('\n'), 'utf8');
+  return Buffer.from(approvalMessage(f), 'utf8');
 }
 
 export interface DashboardKey {

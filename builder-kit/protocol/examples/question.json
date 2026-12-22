@@ -1,14 +1,21 @@
 {
-  "type": "question", "task_id": "task_01", "app": "repeat-buyer-discount", "turn_id": "t3", "phase": "discovery",
+  "kind": "question",
+  "questionId": "q1",
   "text": "Who should count as a repeat buyer?",
-  "question_id": "q1",
-  "why": "This decides who sees the 10% off.",
   "options": [
-    { "id": "one_prior", "label": "Ordered at least once before" },
-    { "id": "two_prior", "label": "Ordered at least twice before" },
-    { "id": "spent_over", "label": "Spent over an amount before", "detail": "You pick the amount later" }
+    {
+      "id": "one_prior",
+      "label": "Ordered at least once before"
+    },
+    {
+      "id": "two_prior",
+      "label": "Ordered at least twice before"
+    },
+    {
+      "id": "spent_over",
+      "label": "Spent over an amount before"
+    }
   ],
-  "allow_free_text": true,
-  "default_option_id": "one_prior",
-  "step": { "index": 1, "of_estimate": 4 }
+  "allowFreeText": true,
+  "why": "This decides who sees the 10% off."
 }

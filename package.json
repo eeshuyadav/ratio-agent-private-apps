@@ -17,6 +17,8 @@
     "a2a:typecheck": "npm --prefix a2a run typecheck",
     "memory:typecheck": "tsc -p builder-memory --noEmit",
     "memory:test": "node --test builder-memory/test/*.test.ts",
+    "contract:typecheck": "tsc -p contract --noEmit",
+    "contract:test": "node --test contract/test/*.test.ts",
     "starter:pack:private": "node src/tools/pack-private-starter.ts",
     "template:build:private": "node --env-file-if-exists=.env src/tools/build-private-template.ts"
   },

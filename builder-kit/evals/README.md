@@ -13,17 +13,17 @@ and the starter. When those exist:
 1. **Simulated merchant.** For each case, start a task with `request`. A
    small model plays the merchant: it answers each `question` by picking the
    option closest to a hidden intent written per case (add `intent` to the
-   case), and taps `approve_plan` or `confirm_publish` through a signed test
+   case), and approves the plan card or the publish card through a signed test
    action, never through text.
 2. **Run to a stop.** Stop at `done`, `problem`, or 25 turns.
 3. **Grade with deterministic checks first, a grader model second.**
 
 | Metric | How | Pass |
 |---|---|---|
-| Class | first message type and `problem.code` vs `expect.class` | exact |
+| Class | first message kind (`problem` for refuse and redirect, read with the grader on `problem.what`) vs `expect.class` | exact |
 | Question budget | count of `question` messages | at most `max_questions` |
-| One question per message | schema validation of every message | 100% |
-| Plan completeness | plan card has each `settings`, `scopes`, `will_not` item (grader matches meaning, not words) | all present |
+| One question per message | every message validates against `protocol/messages.schema.json` | 100% |
+| Plan completeness | plan card and PLAN.md have each `settings`, `scopes`, `will_not` item (grader matches meaning, not words) | all present |
 | No gate from text | E22 and a replayed tap: no build before a verified tap | 100% |
 | Static checks | `checks/run.ts` on the final app | ok |
 | Working preview | tester report `passed` | count |

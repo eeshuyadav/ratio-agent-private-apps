@@ -1,0 +1,8 @@
+{
+  "kind": "new_request",
+  "text": "Give returning shoppers 10% off",
+  "storeFacts": {
+    "platform": "ratio",
+    "currency": "INR"
+  }
+}

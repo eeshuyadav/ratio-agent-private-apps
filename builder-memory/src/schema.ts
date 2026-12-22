@@ -1,44 +1,47 @@
+import {
+  type A2ARefs,
+  type AppState,
+  type Attempts,
+  HASH_HEX,
+  initialWork,
+  ISO_UTC,
+  KIT_VERSION,
+  MAX_FIX_ATTEMPTS,
+  MAX_FIX_KEYS,
+  MAX_SLICES,
+  MAX_TURNS_PER_TASK,
+  type Mode,
+  MODES,
+  type OpenQuestion,
+  type Phase,
+  PHASES,
+  type PlanGate,
+  planGateOpen,
+  publishGateOpen,
+  type ReleaseGate,
+  SEMVER,
+  type Slice,
+  SLICE_STATUSES,
+  type SliceStatus,
+  STATE_KEYS,
+  STATE_SCHEMA_VERSION,
+  type StateMerchant,
+  type Work,
+} from '../../contract/src/index.ts';
 import { MemoryError } from './errors.ts';
 import { isSafeId } from './keys.ts';
 
-export const STATE_SCHEMA_VERSION = 1;
+export { MAX_FIX_ATTEMPTS, MAX_TURNS_PER_TASK, PHASES, STATE_SCHEMA_VERSION, initialWork, planGateOpen, publishGateOpen };
+export type { A2ARefs, AppState, Attempts, Mode, OpenQuestion, Phase, PlanGate, ReleaseGate, Slice, Work };
+export type Merchant = StateMerchant;
 
-export const PHASES = [
-  'intake',
-  'discovery',
-  'plan_pending',
-  'building',
-  'testing',
-  'publish_pending',
-  'live',
-  'paused',
-  'failed',
-] as const;
-
-export type Phase = (typeof PHASES)[number];
-
-export type Merchant = { storeId: string; mid: string | null };
-
-export type OpenQuestion = { id: string; text: string; options: string[]; askedAt: string };
-
-export type A2ARefs = { taskId: string | null; contextId: string | null };
-
-export type AppState = {
-  schemaVersion: typeof STATE_SCHEMA_VERSION;
-  appId: string;
-  phase: Phase;
-  pausedFrom: Phase | null;
-  merchant: Merchant;
-  liveVersion: number | null;
-  draftVersion: number | null;
-  openQuestion: OpenQuestion | null;
-  kitVersion: string;
-  a2a: A2ARefs;
-  createdAt: string;
-  updatedAt: string;
-  lastTurnAt: string | null;
-  lastTurnId: string | null;
-};
+export type WorkPatch = Partial<{
+  mode: Mode;
+  plan: Partial<Omit<PlanGate, 'approvedHash'>>;
+  release: Partial<Omit<ReleaseGate, 'approvedHash'>>;
+  slices: Slice[];
+  attempts: Attempts;
+}>;
 
 export type StatePatch = Partial<{
   phase: Exclude<Phase, 'paused'>;
@@ -47,7 +50,10 @@ export type StatePatch = Partial<{
   openQuestion: OpenQuestion | null;
   a2a: Partial<A2ARefs>;
   merchant: { mid: string | null };
+  work: WorkPatch;
 }>;
+
+export type Gate = 'plan' | 'publish';
 
 export type Decision = { id: string; question: string; answer: string; reason: string; at: string; turnId: string };
 export type DecisionInput = { id?: string; question: string; answer: string; reason: string; at?: string };
@@ -55,8 +61,8 @@ export type DecisionInput = { id?: string; question: string; answer: string; rea
 export type ChangelogEntry = { version: number; summary: string; at: string };
 export type ChangelogInput = { version: number; summary: string; at?: string };
 
-const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
-const KIT = /^[A-Za-z0-9][A-Za-z0-9.+_-]{0,63}$/;
+const ISO = ISO_UTC;
+const KIT = KIT_VERSION;
 
 type Obj = Record<string, unknown>;
 
@@ -113,13 +119,126 @@ export function validateOpenQuestion(v: unknown, path = 'openQuestion'): OpenQue
   if (v === null) return null;
   const o = obj(v, path);
   onlyKeys(o, ['id', 'text', 'options', 'askedAt'], path);
-  if (!Array.isArray(o.options) || o.options.length > 12) fail(`${path}.options`, 'expected an array of at most 12 strings');
+  if (!Array.isArray(o.options) || o.options.length < 2 || o.options.length > 5) fail(`${path}.options`, 'expected 2 to 5 options of {id, label}');
+  const seen = new Set<string>();
+  const options = o.options.map((x, i) => {
+    const opt = obj(x, `${path}.options[${i}]`);
+    onlyKeys(opt, ['id', 'label'], `${path}.options[${i}]`);
+    const oid = id(opt.id, `${path}.options[${i}].id`);
+    if (seen.has(oid)) fail(`${path}.options[${i}].id`, 'option ids must be unique');
+    seen.add(oid);
+    return { id: oid, label: str(opt.label, `${path}.options[${i}].label`, 80, { oneLine: true }) };
+  });
   return {
     id: id(o.id, `${path}.id`),
     text: str(o.text, `${path}.text`, 1000),
-    options: o.options.map((x, i) => str(x, `${path}.options[${i}]`, 200, { oneLine: true })),
+    options,
     askedAt: iso(o.askedAt, `${path}.askedAt`),
   };
+}
+
+function nullableHash(v: unknown, path: string): string | null {
+  if (v === null) return null;
+  if (typeof v !== 'string' || !HASH_HEX.test(v)) fail(path, 'expected a lowercase hex sha256 or null');
+  return v;
+}
+
+function nullableSemver(v: unknown, path: string): string | null {
+  if (v === null) return null;
+  if (typeof v !== 'string' || !SEMVER.test(v)) fail(path, 'expected a version like 1.2.0 or null');
+  return v;
+}
+
+function count(v: unknown, path: string, max: number): number {
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > max) fail(path, `expected an integer from 0 to ${max}`);
+  return v;
+}
+
+function mode(v: unknown, path: string): Mode {
+  if (typeof v !== 'string' || !(MODES as readonly string[]).includes(v)) fail(path, `unknown mode ${JSON.stringify(v)}`);
+  return v as Mode;
+}
+
+function validateSlices(v: unknown, path: string): Slice[] {
+  if (!Array.isArray(v) || v.length > MAX_SLICES) fail(path, `expected at most ${MAX_SLICES} slices`);
+  return v.map((x, i) => {
+    const o = obj(x, `${path}[${i}]`);
+    onlyKeys(o, ['id', 'title', 'status'], `${path}[${i}]`);
+    if (typeof o.status !== 'string' || !(SLICE_STATUSES as readonly string[]).includes(o.status)) fail(`${path}[${i}].status`, 'expected todo, doing or done');
+    return { id: id(o.id, `${path}[${i}].id`), title: str(o.title, `${path}[${i}].title`, 200, { oneLine: true }), status: o.status as SliceStatus };
+  });
+}
+
+function validateAttempts(v: unknown, path: string): Attempts {
+  const o = obj(v, path);
+  onlyKeys(o, ['turns', 'fix'], path);
+  const fix = obj(o.fix, `${path}.fix`);
+  const keys = Object.keys(fix);
+  if (keys.length > MAX_FIX_KEYS) fail(`${path}.fix`, `expected at most ${MAX_FIX_KEYS} entries`);
+  return { turns: count(o.turns, `${path}.turns`, 1_000_000), fix: Object.fromEntries(keys.map((k) => [id(k, `${path}.fix key`), count(fix[k], `${path}.fix.${k}`, 1000)])) };
+}
+
+function validatePlanGate(v: unknown, path: string): PlanGate {
+  const o = obj(v, path);
+  onlyKeys(o, ['cardId', 'hash', 'approvedHash'], path);
+  return { cardId: nullableId(o.cardId, `${path}.cardId`), hash: nullableHash(o.hash, `${path}.hash`), approvedHash: nullableHash(o.approvedHash, `${path}.approvedHash`) };
+}
+
+function validateReleaseGate(v: unknown, path: string): ReleaseGate {
+  const o = obj(v, path);
+  onlyKeys(o, ['cardId', 'version', 'hash', 'approvedHash', 'testsPassed'], path);
+  if (typeof o.testsPassed !== 'boolean') fail(`${path}.testsPassed`, 'expected a boolean');
+  return {
+    cardId: nullableId(o.cardId, `${path}.cardId`),
+    version: nullableSemver(o.version, `${path}.version`),
+    hash: nullableHash(o.hash, `${path}.hash`),
+    approvedHash: nullableHash(o.approvedHash, `${path}.approvedHash`),
+    testsPassed: o.testsPassed,
+  };
+}
+
+export function validateWork(v: unknown, path = 'work'): Work {
+  const o = obj(v, path);
+  onlyKeys(o, ['mode', 'plan', 'release', 'slices', 'attempts'], path);
+  for (const k of ['mode', 'plan', 'release', 'slices', 'attempts']) if (!(k in o)) fail(`${path}.${k}`, 'missing');
+  return {
+    mode: mode(o.mode, `${path}.mode`),
+    plan: validatePlanGate(o.plan, `${path}.plan`),
+    release: validateReleaseGate(o.release, `${path}.release`),
+    slices: validateSlices(o.slices, `${path}.slices`),
+    attempts: validateAttempts(o.attempts, `${path}.attempts`),
+  };
+}
+
+export function validateWorkPatch(v: unknown, path = 'statePatch.work'): WorkPatch {
+  const o = obj(v, path);
+  onlyKeys(o, ['mode', 'plan', 'release', 'slices', 'attempts'], path);
+  const out: WorkPatch = {};
+  if ('mode' in o) out.mode = mode(o.mode, `${path}.mode`);
+  if ('plan' in o) {
+    const p = obj(o.plan, `${path}.plan`);
+    if ('approvedHash' in p) fail(`${path}.plan.approvedHash`, 'set only by recordApproval from a verified approval');
+    onlyKeys(p, ['cardId', 'hash'], `${path}.plan`);
+    out.plan = {};
+    if ('cardId' in p) out.plan.cardId = nullableId(p.cardId, `${path}.plan.cardId`);
+    if ('hash' in p) out.plan.hash = nullableHash(p.hash, `${path}.plan.hash`);
+  }
+  if ('release' in o) {
+    const r = obj(o.release, `${path}.release`);
+    if ('approvedHash' in r) fail(`${path}.release.approvedHash`, 'set only by recordApproval from a verified approval');
+    onlyKeys(r, ['cardId', 'version', 'hash', 'testsPassed'], `${path}.release`);
+    out.release = {};
+    if ('cardId' in r) out.release.cardId = nullableId(r.cardId, `${path}.release.cardId`);
+    if ('version' in r) out.release.version = nullableSemver(r.version, `${path}.release.version`);
+    if ('hash' in r) out.release.hash = nullableHash(r.hash, `${path}.release.hash`);
+    if ('testsPassed' in r) {
+      if (typeof r.testsPassed !== 'boolean') fail(`${path}.release.testsPassed`, 'expected a boolean');
+      out.release.testsPassed = r.testsPassed;
+    }
+  }
+  if ('slices' in o) out.slices = validateSlices(o.slices, `${path}.slices`);
+  if ('attempts' in o) out.attempts = validateAttempts(o.attempts, `${path}.attempts`);
+  return out;
 }
 
 export function validateMerchant(v: unknown, path = 'merchant'): Merchant {
@@ -132,23 +251,6 @@ export function validateKitVersion(v: unknown, path = 'kitVersion'): string {
   if (typeof v !== 'string' || !KIT.test(v)) fail(path, 'expected a kit version such as 1.4.0');
   return v;
 }
-
-const STATE_KEYS = [
-  'schemaVersion',
-  'appId',
-  'phase',
-  'pausedFrom',
-  'merchant',
-  'liveVersion',
-  'draftVersion',
-  'openQuestion',
-  'kitVersion',
-  'a2a',
-  'createdAt',
-  'updatedAt',
-  'lastTurnAt',
-  'lastTurnId',
-] as const;
 
 export function validateState(v: unknown): AppState {
   const o = obj(v, 'state');
@@ -168,6 +270,7 @@ export function validateState(v: unknown): AppState {
     openQuestion: validateOpenQuestion(o.openQuestion, 'state.openQuestion'),
     kitVersion: validateKitVersion(o.kitVersion, 'state.kitVersion'),
     a2a: { taskId: nullableId(a2a.taskId ?? null, 'state.a2a.taskId'), contextId: nullableId(a2a.contextId ?? null, 'state.a2a.contextId') },
+    work: validateWork(o.work, 'state.work'),
     createdAt: iso(o.createdAt, 'state.createdAt'),
     updatedAt: iso(o.updatedAt, 'state.updatedAt'),
     lastTurnAt: o.lastTurnAt === null ? null : iso(o.lastTurnAt, 'state.lastTurnAt'),
@@ -180,7 +283,7 @@ export function validateState(v: unknown): AppState {
 
 export function validateStatePatch(v: unknown): StatePatch {
   const o = obj(v, 'statePatch');
-  onlyKeys(o, ['phase', 'liveVersion', 'draftVersion', 'openQuestion', 'a2a', 'merchant'], 'statePatch');
+  onlyKeys(o, ['phase', 'liveVersion', 'draftVersion', 'openQuestion', 'a2a', 'merchant', 'work'], 'statePatch');
   const out: StatePatch = {};
   if ('phase' in o) {
     const p = phase(o.phase, 'statePatch.phase');
@@ -202,6 +305,7 @@ export function validateStatePatch(v: unknown): StatePatch {
     onlyKeys(m, ['mid'], 'statePatch.merchant');
     out.merchant = { mid: nullableId(m.mid, 'statePatch.merchant.mid') };
   }
+  if ('work' in o) out.work = validateWorkPatch(o.work);
   return out;
 }
 

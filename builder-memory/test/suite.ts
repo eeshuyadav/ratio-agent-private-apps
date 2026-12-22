@@ -51,7 +51,7 @@ export function memorySuite(backend: string, makeStorage: () => Promise<MemorySt
           phase: 'plan_pending',
           draftVersion: 2,
           merchant: { mid: 'mid-42' },
-          openQuestion: { id: 'q1', text: 'Show on mobile too?', options: ['yes', 'no'], askedAt: c.now().toISOString() },
+          openQuestion: { id: 'q1', text: 'Show on mobile too?', options: [{ id: 'yes', label: 'Yes' }, { id: 'no', label: 'No' }], askedAt: c.now().toISOString() },
         },
         decisions: [{ question: 'When should the popup show?', answer: 'After 5 seconds, only on product pages', reason: 'Merchant wants less noise' }],
         plan: 'A popup on product pages that offers 10% off after 5 seconds.',
@@ -255,7 +255,7 @@ export function memorySuite(backend: string, makeStorage: () => Promise<MemorySt
         decisions: [{ question: 'Which API key should the app use?', answer: 'use api_key=sk_live_abcdefghijklmnop1234 please', reason: 'merchant pasted it' }],
         plan: 'Connect with token ghp_abcdefghijklmnopqrstuvwxyz0123456789',
         conversationSummary: 'DB is mysql://admin:hunter2@db.internal/shop and AWS AKIAABCDEFGHIJKLMNOP',
-        state: { openQuestion: { id: 'q1', text: 'Is password: hunter2 still valid?', options: [], askedAt: c.now().toISOString() } },
+        state: { openQuestion: { id: 'q1', text: 'Is password: hunter2 still valid?', options: [{ id: 'yes', label: 'Yes, password: hunter2' }, { id: 'no', label: 'No' }], askedAt: c.now().toISOString() } },
       });
       assert.ok(r.redactions >= 5, `redactions ${r.redactions}`);
       const raw = (await Promise.all(['decisions', 'plan', 'conversation', 'state'].map((f) => storage.get(memoryKey(appId, f as 'plan'))))).map((o) => o!.body).join('\n');
@@ -277,6 +277,9 @@ export function memorySuite(backend: string, makeStorage: () => Promise<MemorySt
       await assert.rejects(mem.endTurn(appId, 't1', { changelog: { version: 1, summary: 'two\nlines' } }), code('invalid_input'));
       await assert.rejects(mem.endTurn(appId, 't1', { bogus: 1 } as never), code('invalid_input'));
       await assert.rejects(mem.endTurn(appId, 't1', { plan: 'x'.repeat(20_000) }), code('too_large'));
+      await assert.rejects(mem.endTurn(appId, 't1', { state: { work: { plan: { approvedHash: 'a'.repeat(64) } } as never } }), code('invalid_input'));
+      await assert.rejects(mem.endTurn(appId, 't1', { state: { work: { plan: { hash: 'not-a-hash' } } } }), code('invalid_input'));
+      await assert.rejects(mem.endTurn(appId, 't1', { state: { openQuestion: { id: 'q', text: 'x', options: [{ id: 'a', label: 'A' }], askedAt: '2026-12-01T10:00:00.000Z' } } }), code('invalid_input'));
       await mem.endTurn(appId, 't1', { state: { phase: 'discovery' } });
 
       const key = memoryKey(appId, 'state');
@@ -324,6 +327,30 @@ export function memorySuite(backend: string, makeStorage: () => Promise<MemorySt
       assert.equal((await mem.readAll(appId)).state.phase, 'testing');
       await assert.rejects(mem.resume(appId), code('invalid_input'));
       assert.match((await mem.readAll(appId)).decisions[0].answer, /holiday/);
+    });
+
+    test('gates open only through recordApproval with the current hash', async () => {
+      const { mem, appId } = await setup();
+      const plan = 'a'.repeat(64);
+      const release = 'b'.repeat(64);
+      await mem.beginTurn(appId, 't1');
+      await mem.endTurn(appId, 't1', { state: { phase: 'plan_pending', work: { plan: { cardId: 'plan-1', hash: plan } } } });
+      await assert.rejects(mem.recordApproval(appId, 't2', 'plan', { hash: plan, verified: false, decision: 'approve' }), code('invalid_input'));
+      await assert.rejects(mem.recordApproval(appId, 't2', 'plan', { hash: 'c'.repeat(64), verified: true, decision: 'approve' }), code('invalid_input'));
+      await assert.rejects(mem.recordApproval(appId, 't2', 'publish', { hash: release, verified: true, decision: 'approve' }), code('invalid_input'));
+      const st = await mem.recordApproval(appId, 't2', 'plan', { hash: plan, verified: true, decision: 'approve' });
+      assert.equal(st.work.plan.approvedHash, plan);
+      await mem.beginTurn(appId, 't3');
+      await mem.endTurn(appId, 't3', { state: { phase: 'publish_pending', work: { release: { cardId: 'publish-1', version: '1.0.0', hash: release, testsPassed: false } } } });
+      await assert.rejects(mem.recordApproval(appId, 't4', 'publish', { hash: release, verified: true, decision: 'approve' }), code('invalid_input'));
+      await mem.beginTurn(appId, 't5');
+      await mem.endTurn(appId, 't5', { state: { work: { release: { testsPassed: true } } } });
+      const done = await mem.recordApproval(appId, 't6', 'publish', { hash: release, verified: true, decision: 'approve' });
+      assert.equal(done.work.release.approvedHash, release);
+      assert.equal(done.work.plan.approvedHash, plan);
+      await mem.beginTurn(appId, 't7');
+      const edited = await mem.endTurn(appId, 't7', { state: { work: { plan: { hash: 'd'.repeat(64) } } } });
+      assert.notEqual(edited.state.work.plan.approvedHash, edited.state.work.plan.hash);
     });
 
     test('recordRelease moves the app live and appends to the changelog', async () => {

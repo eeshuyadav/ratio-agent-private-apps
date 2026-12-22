@@ -1,5 +1,5 @@
 import type { Ctx } from "@ratio/app";
-import { clean, DEFAULTS } from "./lib/settings.ts";
+import { clean, DEFAULTS } from "./src/settings.ts";
 
 export async function getSettings(ctx: Ctx) {
   return (await ctx.db.Settings.get({})) ?? DEFAULTS;

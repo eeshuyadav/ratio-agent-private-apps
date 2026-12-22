@@ -1,0 +1,13 @@
+{
+  "kind": "publish_card",
+  "cardId": "publish-1",
+  "version": "1.0.0",
+  "versionHash": "b7ed4de60c8a699b57d841e576c1b92094b54215f0bf0b438b69a1c848daeacd",
+  "goesLive": [
+    "10% off for repeat buyers, off until you switch it on"
+  ],
+  "canAccess": [
+    "Read orders",
+    "Create discounts"
+  ]
+}

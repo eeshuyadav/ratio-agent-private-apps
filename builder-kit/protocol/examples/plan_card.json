@@ -1,29 +1,27 @@
 {
-  "type": "plan_card", "task_id": "task_01", "app": "repeat-buyer-discount", "turn_id": "t3", "phase": "plan",
-  "text": "Here is the plan. Approve it and I will start building.",
-  "plan_hash": "c279eb45e75758a05f9c6087164939c066d892b034e452b4eeceeb9d3536a249",
-  "card": {
-    "title": "Repeat buyer discount",
-    "problem": "Shoppers who have ordered before should get 10% off their next order.",
-    "shoppers_see": ["A note on the cart page: 'Welcome back, 10% off applied'", "The discount at checkout"],
-    "merchant_controls": [
-      { "setting": "percent", "label": "Discount percent", "default": 10 },
-      { "setting": "minOrders", "label": "Orders before the discount applies", "default": 1 },
-      { "setting": "active", "label": "Turn the offer on or off", "default": false }
+  "kind": "plan_card",
+  "cardId": "plan-1",
+  "planHash": "57950248e3c7069a271074e807e097dec0ec7ff642336e0f1989e919322107d0",
+  "shopperSees": [
+    "A note on the cart page: 'Welcome back, 10% off applied'",
+    "The discount at checkout"
+  ],
+  "merchantControls": [
+    "Discount percent (default 10)",
+    "Orders before the discount applies (default 1)",
+    "Turn the offer on or off (default off)"
+  ],
+  "storeData": {
+    "reads": [
+      "Past orders of the signed-in shopper"
     ],
-    "data": [
-      { "what": "Past orders of the signed-in shopper", "access": "read", "source": "ratio", "scope": "read_orders" },
-      { "what": "A discount for the shopper's cart", "access": "create", "source": "ratio", "scope": "write_discounts" },
-      { "what": "Your settings and a daily count of discounts given", "access": "create", "source": "app" }
-    ],
-    "will_not": ["Apply to guest shoppers who are not signed in", "Stack with other discount codes", "Email or message shoppers"],
-    "acceptance": [
-      { "id": "AC1", "text": "A signed-in shopper with 1 past order sees 10% off in the cart" },
-      { "id": "AC2", "text": "A first-time shopper sees no discount" },
-      { "id": "AC3", "text": "Changing the percent in settings changes the cart discount within a minute" },
-      { "id": "AC4", "text": "Turning the offer off removes the cart note" }
-    ],
-    "limits_note": "Handles up to about 20 checkouts a second."
+    "changes": [
+      "A discount on the shopper's cart"
+    ]
   },
-  "actions": ["approve_plan", "request_changes"]
+  "wontDo": [
+    "Apply to guest shoppers",
+    "Stack with other discount codes",
+    "Email or message shoppers"
+  ]
 }

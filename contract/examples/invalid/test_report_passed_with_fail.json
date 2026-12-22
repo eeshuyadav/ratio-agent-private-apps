@@ -1,0 +1,12 @@
+{
+  "kind": "test_report",
+  "passed": true,
+  "items": [
+    {
+      "name": "Cart",
+      "type": "flow",
+      "result": "fail",
+      "screenshots": []
+    }
+  ]
+}

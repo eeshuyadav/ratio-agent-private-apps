@@ -1,35 +1,40 @@
-# What the starter template must contain
+# What the starter gives the skills
 
-The starter is a separate task. These are the requirements the skills assume.
-The existing `~/Desktop/ratio-app-starter` (packed by
-`npm run starter:pack`) is the ratio-apps NestJS, Kysely and MySQL stack; it
-does not match the runtime contract in `runtime/` and should not be the base.
+The starter is `starter/` in this repo (packed by `npm run starter:pack`). The
+skills write apps in its layout; `starter/AGENT_GUIDE.md` is the map the
+builder reads every turn. The older `~/Desktop/ratio-app-starter` (ratio-apps
+NestJS, Kysely and MySQL) does not match `runtime/` and is not the base.
 
-## Files
+## Files the skills rely on
 
 | Path | Contents |
 |---|---|
-| `manifest.json` | slug placeholder, `data` block with `Settings` entity (target) or `tables: ["app_settings"]` (now), `settings` with `active`, routes `getSettings`, `saveSettings`, `config`, `onInstall` |
-| `app.ts` | `getSettings`, `saveSettings`, `config`, `onInstall` exactly like `builder-kit/checks/test/fixtures/winback-target/app.ts` |
-| `lib/settings.ts` | `DEFAULTS`, `clean()` |
-| `lib/shapes.ts` | empty `SHAPES` map and `upgrade(entity, item)` |
-| `admin/` | a settings form generated from `manifest.settings` (one component per setting type), a stats card slot. Runs inside the dashboard; calls `/<app>/api/<route>` |
-| `widget/` | a script that loads `<app>/<mid>/config.json`, renders nothing when `active` is false, and mounts into a named slot. Size budget 30 KB gzipped |
-| `test/fake-ctx.ts` | in-memory `ctx` implementing both `ctx.db` shapes, `publishConfig`, `queue`, `fetch` (allowlist), `ratio` (canned responses), `log` capture |
-| `test/app.test.ts` | example tests for `clean()` and `saveSettings` with `node --test` |
-| `package.json` | scripts: `typecheck`, `test`, `check` (`builder-kit/checks/run.ts .`), `bundle` |
-| `tsconfig.json` | same flags as `runtime/tsconfig.json` |
+| `manifest.json` | slug, name, `tables`, admin routes `getSettings`, `saveSettings`, webhooks, jobs, cron, `onInstall`, `fetch`, `limits` |
+| `app.ts` | one thin `export async function` per declared handler |
+| `src/settings.ts` | `Settings`, `DEFAULT_SETTINGS`, `validateSettings`, `toStorefrontConfig` (shared with `admin/`) |
+| `src/data.ts` | the only file that touches `ctx.db`; `TABLE` maps each entity to a declared table |
+| `src/shapes.ts` | `SHAPES` per entity with `v` and upgrade steps, `upgrade(entity, item)` |
+| `src/handlers/` | `settings.ts`, `install.ts`, `examples.ts` |
+| `platform/` | pinned copy of `runtime/shim/src/types.ts` and the shim's `HttpError`, hashes in `pin.json`; never edited |
+| `admin/` | React admin inside the dashboard iframe; screens in `admin/src/screens/`, gateway calls in `admin/src/api.ts`, mock mode in `admin/src/mock.ts` |
+| `widget/` | storefront script that loads `<slug>/<mid>/config.json`, renders nothing when inactive or malformed; build fails above 8 KB |
+| `test/fake-ctx.ts` | in-memory `ctx` for `node:test` |
+| `scripts/` | static checks, admin zip, widget build, bundle check, local stack; never edited |
 
 ## Requirements
 
-1. Passes `node builder-kit/checks/run.ts <starter> --target` with zero
-   findings, and in now mode with no blocking findings.
-2. Provides the `@ratio/app` types package (`builder-kit/contract/ctx.target.d.ts`
-   is the draft) plus `HttpError` at runtime, so app code never imports the
-   shim by relative path.
-3. No dependencies beyond the admin and widget build tools; the handler
-   bundle has zero runtime dependencies.
-4. Contains no `TEMPLATE` markers after the builder's first slice (same rule
-   as ratio-apps `house-conventions`).
-5. Includes a `CLAUDE.md` that points to `builder-kit/AGENTS.md` and the
-   skills, kept under 50 lines.
+1. `node builder-kit/checks/run.ts starter` passes now mode with no blocking
+   findings (checked by `checks/test/checks.test.ts`). Target mode reports
+   `data.block` and `settings.declared` until the DynamoDB runtime and
+   `manifest.settings` exist.
+2. `npm run check` in the starter passes: typecheck of backend, admin and
+   widget, the starter's own static checks, unit tests.
+3. Backend imports stay inside `app.ts`, `src/` and `platform/`; app code
+   imports `HttpError` and `Ctx` from `platform/index.ts`, never the shim by
+   path. The target `@ratio/app` types are drafted in
+   `builder-kit/platform/ctx.target.d.ts`.
+4. No runtime dependencies in the backend bundle; packages only in `admin/`
+   and `widget/` build tools.
+5. No `TEMPLATE` markers after the builder's first slice.
+6. A `CLAUDE.md` in the app points to `builder-kit/AGENTS.md`, the skills and
+   `AGENT_GUIDE.md`, under 50 lines.

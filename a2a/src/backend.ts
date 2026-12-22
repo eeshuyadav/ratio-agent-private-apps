@@ -1,20 +1,9 @@
-import type { BuilderOutput, Intent, Merchant } from './types.ts';
+import { MEMORY_DIR, MEMORY_FILES as FILES, type BuilderInput, type TurnContextFields } from '../../contract/src/index.ts';
+import type { BuilderOutput } from './types.ts';
 
-export type BuilderInput =
-  | { readonly kind: 'new_request'; readonly text: string; readonly storeFacts: Readonly<Record<string, unknown>>; readonly isNewApp: boolean }
-  | { readonly kind: 'answer'; readonly questionId: string; readonly optionIds: readonly string[]; readonly text: string | null; readonly resumed: boolean }
-  | {
-      readonly kind: 'approval';
-      readonly cardKind: 'plan_card' | 'publish_card';
-      readonly cardId: string;
-      readonly hash: string;
-      readonly decision: 'approve' | 'reject';
-      readonly resumed: boolean;
-    }
-  | { readonly kind: 'cancel'; readonly reason: string | null }
-  | { readonly kind: 'pause' };
+export type { BuilderInput } from '../../contract/src/index.ts';
 
-export const MEMORY_FILES = ['.builder/STATE.json', 'PLAN.md', 'DECISIONS.md'] as const;
+export const MEMORY_FILES = [`${MEMORY_DIR}/${FILES.state}`, `${MEMORY_DIR}/${FILES.plan}`, `${MEMORY_DIR}/${FILES.decisions}`] as const;
 export type MemoryFile = (typeof MEMORY_FILES)[number];
 
 export interface AppMemory {
@@ -22,12 +11,7 @@ export interface AppMemory {
   write(name: MemoryFile, content: string): Promise<void>;
 }
 
-export interface BuilderContext {
-  readonly taskId: string;
-  readonly appId: string;
-  readonly merchant: Merchant;
-  readonly intent: Intent;
-  readonly publishedVersion: string | null;
+export interface BuilderContext extends TurnContextFields {
   readonly memory: AppMemory;
   readonly signal: AbortSignal;
   emit(out: BuilderOutput): Promise<void>;

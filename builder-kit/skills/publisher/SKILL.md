@@ -1,42 +1,50 @@
 ---
 name: publisher
-description: Shows the merchant the publish card, and after a verified confirm_publish tap runs the publish pipeline and releases the app privately to that one merchant, ending with install_ready or done. Use when phase is publish_confirm after a passing test report, or when the turn carries a confirm_publish signed action.
+description: Shows the merchant the publish card, and after a verified publish approval runs the publish pipeline and releases the app privately to that one merchant, ending with install_ready and done, or done. Use when phase is publish_pending after a passing test report, or when the turn carries an approval of the publish card.
 ---
 
 # publisher
 
-## Turn A: publish card (no tap yet)
-1. Check `STATE.release.passed == true` and the test report id matches
-   `.builder/test_report.json`. Otherwise `phase: "test"` and emit
-   `progress`.
-2. Bundle: `npm run bundle -- <slug>` in `runtime/`; record the zip sha256
-   and the manifest sha256.
+## Turn A: publish card (no approval yet)
+1. Check `STATE.work.release.testsPassed == true` and
+   `STATE.work.plan.approvedHash == STATE.work.plan.hash`. Otherwise set
+   `phase: "testing"` and write `progress`.
+2. Bundle: `npm run bundle:check` in the app; record the zip sha256 and the
+   manifest sha256.
 3. Version: `1.0.0` for the first release; then semver from the change class
    (setting: none, small change: patch, new feature: minor, bigger risk:
-   minor with a note).
-4. `release_hash = releaseHash({plan_hash, manifest_sha256, bundle_sha256,
-   test_report_id})` (`protocol/hash.ts`). Save to `STATE.release` and
-   `STATE.gates.publish = {status: "pending", hash}`.
-5. Emit `publish_card` with `changes` in shop language (from CHANGELOG draft),
-   `visible_to: "this_store_only"`, `actions: ["confirm_publish", "not_now"]`.
+   minor with a note). Always `MAJOR.MINOR.PATCH`.
+4. `versionHash = versionHash({planHash, version, manifestSha256,
+   bundleSha256})` (`protocol/hash.ts`).
+5. Write `updates.json`: `state.work.release = {cardId, version, hash}` (a
+   new `cardId` every time), `phase: "publish_pending"`.
+6. Write `publish_card`: `cardId`, `version`, `versionHash`, `goesLive` (the
+   changes in shop language, at least one line) and `canAccess` (the store
+   data the app reads or changes). It goes live on this store only.
 
-## Turn B: confirmed
-Preconditions, else `problem` `gate_mismatch`: `signed_action.action ==
-"confirm_publish"`, `verified`, `release_hash == STATE.release.hash`, new
-`action_id`, and the bundle sha256 on disk still matches.
+## Turn B: approved
+The event is `approval`, `cardKind: "publish_card"`, `verified: true`. The
+backend has already called `recordApproval`, which refuses unless the hash is
+`STATE.work.release.hash`, the report passed and the plan is still approved.
 
-1. Set `STATE.gates.publish` approved, `phase: "publishing"`.
-2. Run the pipeline in `reference/pipeline.md`. On failure: `problem`
-   `publish_failed`, `phase: "test"`; nothing is live.
-3. Append CHANGELOG.md: `## <version> <date>` + the card's `changes`.
-4. First release, not installed: emit `install_ready`. Already installed:
-   the live alias moves, emit `done` with `outcome: "updated"`.
-5. Install event later (`event.install_result.ok`): set `phase: "live"`,
-   `STATE.live`, emit `done` with `outcome: "published"`.
+Preconditions, else write `problem` with `retrying: false`:
+`STATE.work.release.approvedHash == STATE.work.release.hash`, and the bundle
+sha256 on disk still matches the one in the hash.
 
-`not_now` tap: keep `phase: "publish_confirm"`, emit `done` with
-`outcome: "answered"`, text says the build is saved.
+1. Set `phase: "publishing"`.
+2. Run the pipeline in `reference/pipeline.md`. On failure: `problem` with
+   `retrying: false`, `phase: "testing"`; nothing is live.
+3. The backend calls `recordRelease` after a successful publish (CHANGELOG
+   entry, `liveVersion`, `phase: "live"`); put the one-line summary in
+   `updates.json` `changelog` for it.
+4. First publish of this app (`publishedVersion` is `null` in the turn
+   input): write `install_ready` with `version` and `installUrl`, then
+   `done`. Otherwise write `done` with `summary`, `changes` and `version`.
+
+Rejected card (`decision: "reject"`): keep the build, `phase:
+"publish_pending"`, write `done` with `version` = `publishedVersion` (or
+`null`) and a summary that says nothing went live.
 
 ## Exit criteria
 - Nothing is published without Turn B's preconditions.
-- CHANGELOG.md has the version; `STATE.live.version` set after install.
+- CHANGELOG.md has the version after the backend records the release.

@@ -48,6 +48,8 @@ const byId = new Map(RULES.rules.map((r) => [r.id, r]));
 const SOURCE_EXT = new Set([".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx"]);
 const TEXT_EXT = new Set([...SOURCE_EXT, ".json", ".html", ".css", ".md", ".env", ".txt", ".yml", ".yaml"]);
 const SKIP_DIRS = new Set(["node_modules", "dist", ".git", ".builder"]);
+export const NON_BACKEND_DIRS = new Set(["admin", "widget", "scripts", "test", "build", "platform"]);
+const DATA_FILE = "src/data.ts";
 const SETTING_TYPES = new Set(["string", "number", "boolean", "color", "enum", "date", "list"]);
 const ENTITY_KEYS = new Set(["pk", "sk", "ttlDays"]);
 const BUILTINS = new Set(builtinModules.map((m) => m.replace(/^node:/, "")));
@@ -184,7 +186,9 @@ export function checkApp(appDir: string, opts: { mode?: Mode } = {}): Result {
   if (!appSrc) add("handlers.exported", "app.ts is missing", { file: "app.ts" });
 
   const files = walk(dir);
-  const sources = files.filter((f) => SOURCE_EXT.has(path.extname(f)));
+  const topDir = (f: string) => rel(f).split(path.sep)[0];
+  const isBackend = (f: string) => !rel(f).includes(path.sep) || !NON_BACKEND_DIRS.has(topDir(f));
+  const sources = files.filter((f) => SOURCE_EXT.has(path.extname(f)) && isBackend(f));
   const code = new Map(sources.map((f) => [f, readFileSync(f, "utf8")]));
   const allCode = [...code.values()].map(stripComments).join("\n");
 
@@ -243,7 +247,12 @@ export function checkApp(appDir: string, opts: { mode?: Mode } = {}): Result {
       const src = stripComments(raw);
       for (const x of src.matchAll(/\bctx\s*\.\s*db\s*\.\s*([A-Za-z_$][\w$]*)/g)) checkDbName(x[1], file, lineOf(src, x.index ?? 0));
       for (const x of src.matchAll(/\bctx\s*\.\s*db\s*\[\s*(["'`])(.*?)\1\s*\]/g)) checkDbName(x[2], file, lineOf(src, x.index ?? 0));
-      for (const x of src.matchAll(/\bctx\s*\.\s*db\s*\[\s*(?!["'`])/g)) add("db.declared", "ctx.db is indexed with a computed name", { file: rel(file), line: lineOf(src, x.index ?? 0) });
+      const computed = [...src.matchAll(/\bctx\s*\.\s*db\s*\[\s*(?!["'`])/g)];
+      if (computed.length && rel(file).split(path.sep).join("/") === DATA_FILE) {
+        const map = /\bconst\s+TABLE\b[^=]*=\s*\{([^}]*)\}/.exec(src);
+        if (!map) for (const x of computed) add("db.declared", "ctx.db is indexed with a computed name and src/data.ts has no TABLE map", { file: rel(file), line: lineOf(src, x.index ?? 0) });
+        else for (const t of map[1].matchAll(/:\s*["'`]([^"'`]+)["'`]/g)) checkDbName(t[1], file, lineOf(src, map.index));
+      } else for (const x of computed) add("db.declared", "ctx.db is indexed with a computed name", { file: rel(file), line: lineOf(src, x.index ?? 0) });
       for (const x of src.matchAll(/\bctx\s*\.\s*queue\s*\.\s*enqueue\s*\(\s*(["'`])(.*?)\1/g)) {
         if (!jobs.has(x[2])) add("queue.declared", `enqueue(${JSON.stringify(x[2])}) is not in manifest.jobs`, { file: rel(file), line: lineOf(src, x.index ?? 0) });
       }
@@ -272,6 +281,7 @@ export function checkApp(appDir: string, opts: { mode?: Mode } = {}): Result {
         const inApp = target === dir || target.startsWith(dir + path.sep);
         const inShim = target.split(path.sep).join("/").includes("/shim/src/");
         if (!inApp && !inShim) add("imports.scope", `imports ${ref.spec}, outside the app and the shim`, where);
+        else if (inApp && !isBackend(target) && topDir(target) !== "platform") add("imports.scope", `imports ${ref.spec}, which is not backend code`, where);
       } else if (!BUILTINS.has(bare) && !RULES.allowedPackages.some((p) => ref.spec === p || ref.spec.startsWith(`${p}/`))) {
         add("imports.scope", `imports package ${ref.spec}, which is not allowed`, where);
       }

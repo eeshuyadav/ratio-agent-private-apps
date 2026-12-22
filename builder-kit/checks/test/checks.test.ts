@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { checkApp, RULES, validTemplate } from "../run.ts";
@@ -67,4 +69,22 @@ test("every rule id used by the checker is listed in rules.json with a fix", () 
     assert.ok(r.fix.length > 0, r.id);
     assert.ok(["now", "target"].includes(r.status), r.id);
   }
+});
+
+test("the starter passes now mode with only target findings", () => {
+  const r = checkApp(path.resolve(here, "../../../starter"));
+  assert.equal(r.ok, true, JSON.stringify(r.findings, null, 2));
+  assert.deepEqual([...new Set(r.findings.map((f) => f.rule))].sort(), ["data.block", "settings.declared"]);
+  assert.ok(r.findings.every((f) => !f.file || !/^(admin|widget|scripts|test|platform)\//.test(f.file)));
+});
+
+test("backend code may not import admin, widget, scripts or test code", () => {
+  const dir = path.join(mkdtempSync(path.join(tmpdir(), "kit-")), "tiny");
+  mkdirSync(path.join(dir, "admin"), { recursive: true });
+  writeFileSync(path.join(dir, "manifest.json"), JSON.stringify({ slug: "tiny", name: "Tiny", routes: {} }));
+  writeFileSync(path.join(dir, "admin", "helper.ts"), "export const x = fetch;\n");
+  writeFileSync(path.join(dir, "app.ts"), 'import { x } from "./admin/helper.ts";\nexport const y = x;\n');
+  const r = checkApp(dir);
+  assert.ok(r.findings.some((f) => f.rule === "imports.scope" && f.message.includes("not backend code")));
+  assert.ok(!r.findings.some((f) => f.rule === "code.globals"));
 });

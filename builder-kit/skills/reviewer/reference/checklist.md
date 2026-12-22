@@ -19,7 +19,7 @@ confirms the output and checks R9 onwards by reading.
 | R12 | Webhooks, jobs, cron idempotent | read for event id handling |
 | R13 | Writes per action within 25 a second at the PRD's peak | PRD limits math vs code |
 | R14 | Every query uses a key or GSI from the PRD access patterns; no list-all loops over unbounded data | read `ctx.db` calls |
-| R15 | Items carry `v`; shape upgrades in `lib/shapes.ts` (target) | read |
+| R15 | Items carry `v`; shape upgrades in `src/shapes.ts` | read |
 | R16 | Unbounded entities have `ttlDays` | manifest |
 | R17 | `onInstall` writes defaults and publishes an inactive config | read |
 | R18 | Ratio calls only use scopes in the plan card; non-2xx handled | read `ctx.ratio` calls |

@@ -55,7 +55,7 @@ function render(m: MemorySnapshot, l: Limits): string {
   );
   out.push('### State', '```json', JSON.stringify(s, null, 2), '```');
   if (s.openQuestion) {
-    const opts = s.openQuestion.options.length ? ` Options: ${s.openQuestion.options.join(' | ')}` : '';
+    const opts = s.openQuestion.options.length ? ` Options: ${s.openQuestion.options.map((o) => `${o.id} (${o.label})`).join(' | ')}` : '';
     out.push('### Waiting on the merchant', `${s.openQuestion.id}: ${s.openQuestion.text}${opts}`);
   }
   out.push('### Approved plan (merchant words)', m.plan?.trim() || '(no plan approved yet)');

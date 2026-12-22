@@ -1,18 +1,24 @@
 # Plan card rules
 
+The card is the `plan_card` message (`protocol/messages.schema.json`). Every
+list holds at most 20 lines of at most 500 characters.
+
 | Field | Rule | Bad | Good |
 |---|---|---|---|
-| `title` | under 60 chars, what it does | "Discount Engine v1" | "Repeat buyer discount" |
-| `problem` | the merchant's goal in their words | "Implements order-history lookup" | "Shoppers who ordered before get 10% off" |
-| `shoppers_see` | each visible change, with the page | "UI updates" | "A note on the cart page: 'Welcome back, 10% off'" |
-| `merchant_controls` | every setting with label and default | missing on/off | `active`, default `false` |
-| `data` | every read and write, source, scope | "orders" | "Past orders of the signed-in shopper, read, ratio, read_orders" |
-| `will_not` | the edges the merchant might assume | empty | "Apply to guests", "Stack with other codes" |
-| `acceptance` | observable on the sandbox store | "Code is correct" | "A first-time shopper sees no discount" |
-| `limits_note` | only when near a cap | | "Handles up to about 20 checkouts a second" |
+| `shopperSees` | each visible change, with the page; at least 1 | "UI updates" | "A note on the cart page: 'Welcome back, 10% off'" |
+| `merchantControls` | every setting, with its default | missing on/off | "Turn the offer on or off (default off)" |
+| `storeData.reads` | every read of store data, in shop words | "orders" | "Past orders of the signed-in shopper" |
+| `storeData.changes` | every write to store data; empty when none | "discounts" | "A discount on the shopper's cart" |
+| `wontDo` | the edges the merchant might assume; at least 1 | empty | "Apply to guest shoppers", "Stack with other codes" |
+
+These go in `PLAN.md`, not on the card: the title, the merchant's goal in
+their words, the acceptance items `AC1..ACn` (observable on the sandbox store,
+"A first-time shopper sees no discount", never "Code is correct"), the Ratio
+scope behind each read and write, and a limits note when near a cap
+("Handles up to about 20 checkouts a second").
 
 Default `active: false` for anything shoppers see. The merchant switches it
 on after publish.
 
-Limits math for `limits_note`: writes per shopper action times peak actions a
-second must stay under 25; reads under 50.
+Limits math for the limits note: writes per shopper action times peak
+actions a second must stay under 25; reads under 50.

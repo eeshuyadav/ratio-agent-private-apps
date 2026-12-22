@@ -1,6 +1,27 @@
-{ "type": "test_report", "task_id": "task_01", "app": "repeat-buyer-discount", "turn_id": "t3", "phase": "test", "text": "All 4 checks passed on your test store.", "report_id": "tr_01", "passed": true, "store": "test-store.example", "results": [
-  { "acceptance_id": "AC1", "status": "pass", "evidence": "Signed in as buyer with 1 order; cart showed 10% off", "screenshot": "s3://builder/repeat-buyer-discount/shots/ac1.png" },
-  { "acceptance_id": "AC2", "status": "pass", "evidence": "New buyer; no note, no discount" },
-  { "acceptance_id": "AC3", "status": "pass", "evidence": "Set 15%; cart showed 15% after 34 s" },
-  { "acceptance_id": "AC4", "status": "pass", "evidence": "Offer off; note gone after reload" }
-], "checks": { "static": "pass", "bundle": "pass" } }
+{
+  "kind": "test_report",
+  "passed": true,
+  "items": [
+    {
+      "name": "Repeat buyer sees 10% off in the cart",
+      "type": "flow",
+      "result": "pass",
+      "screenshots": [
+        "https://preview.example.test/app_7f3a9c/shots/ac1.png"
+      ]
+    },
+    {
+      "name": "First-time shopper sees no discount",
+      "type": "flow",
+      "result": "pass",
+      "screenshots": [],
+      "note": "New buyer; no note, no discount"
+    },
+    {
+      "name": "Settings screen",
+      "type": "screen",
+      "result": "pass",
+      "screenshots": []
+    }
+  ]
+}

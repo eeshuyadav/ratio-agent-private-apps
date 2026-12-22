@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { verifyApproval, type DashboardKey } from './approval.ts';
 import type { AppMemory, BuilderBackend, BuilderContext, BuilderInput, MemoryFile } from './backend.ts';
+import { turnIdFor } from '../../contract/src/index.ts';
 import { artifactOf, CONTRACT_VERSION, dataPart, validateOutput, type ParsedSend } from './contract.ts';
 import { A2aError, fail } from './errors.ts';
 import type { Repository } from './store.ts';
@@ -120,7 +121,7 @@ export class Engine {
       const { task, input } = await this.repo.tx(() => this.accept(p, parsed, hash));
       const off = listener ? this.subscribe(task.id, listener) : undefined;
       const snapshot = await this.snapshot(task, { historyLength: parsed.historyLength, includeArtifacts: !listener || TERMINAL.has(task.state) });
-      if (input) setImmediate(() => this.dispatch(task.id, input));
+      if (input) setImmediate(() => this.dispatch(task.id, input, turnIdFor(parsed.messageId)));
       return { task, duplicate: false, snapshot, off };
     });
   }
@@ -210,7 +211,7 @@ export class Engine {
     if (input.hash !== open.hash) fail('hash_mismatch');
     task.approvedPublish = open.kind === 'publish_card' && input.decision === 'approve' ? { cardId: open.id, version: open.version } : null;
     this.markWorking(task);
-    return { kind: 'approval', cardKind: open.kind, cardId: open.id, hash: open.hash, decision: input.decision, resumed };
+    return { kind: 'approval', cardKind: open.kind, cardId: open.id, hash: open.hash, decision: input.decision, verified: true, resumed };
   }
 
   private markWorking(t: TaskRecord): void {
@@ -241,16 +242,16 @@ export class Engine {
     };
   }
 
-  private dispatch(taskId: string, input: BuilderInput): void {
+  private dispatch(taskId: string, input: BuilderInput, turnId: string): void {
     const prior = this.running.get(taskId) ?? Promise.resolve();
-    const run = prior.then(() => this.runBackend(taskId, input));
+    const run = prior.then(() => this.runBackend(taskId, input, turnId));
     this.running.set(taskId, run);
     void run.finally(() => {
       if (this.running.get(taskId) === run) this.running.delete(taskId);
     });
   }
 
-  private async runBackend(taskId: string, input: BuilderInput): Promise<void> {
+  private async runBackend(taskId: string, input: BuilderInput, turnId: string): Promise<void> {
     const ctrl = input.kind === 'cancel' ? new AbortController() : (this.controllers.get(taskId) ?? new AbortController());
     if (input.kind !== 'cancel') this.controllers.set(taskId, ctrl);
     const started = await this.serial(async () => {
@@ -270,6 +271,7 @@ export class Engine {
     const { t, published } = started;
     const ctx: BuilderContext = {
       taskId,
+      turnId,
       appId: t.appId,
       merchant: { storeId: t.storeId, mid: t.mid, userId: t.userId },
       intent: t.intent,
@@ -382,7 +384,7 @@ export class Engine {
         await this.repo.putTask(t);
         await this.emit(t, this.statusEvent(t));
       });
-      setImmediate(() => this.dispatch(t.id, { kind: 'cancel', reason: null }));
+      setImmediate(() => this.dispatch(t.id, { kind: 'cancel', reason: null }, `cancel-${t.id}`));
       return this.snapshot(t, { historyLength: 0 });
     });
   }
@@ -449,7 +451,7 @@ export class Engine {
           await this.repo.putTask(t);
           await this.emit(t, this.statusEvent(t, { [this.metaKey]: { paused: true, pausedAt: iso(now) } }));
         });
-        setImmediate(() => this.dispatch(t.id, { kind: 'pause' }));
+        setImmediate(() => this.dispatch(t.id, { kind: 'pause' }, `pause-${t.id}-${now}`));
       }
       return due.length;
     });

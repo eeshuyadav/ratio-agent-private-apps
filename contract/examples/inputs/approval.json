@@ -1,0 +1,11 @@
+{
+  "kind": "approval",
+  "cardId": "plan-1",
+  "hash": "57950248e3c7069a271074e807e097dec0ec7ff642336e0f1989e919322107d0",
+  "decision": "approve",
+  "signature": {
+    "kid": "dash-2026-12",
+    "signedAt": "2026-12-23T10:00:00.000Z",
+    "value": "c2lnbmF0dXJlLWJ5dGVzLWdvLWhlcmUtZm9yLWV4YW1wbGU"
+  }
+}

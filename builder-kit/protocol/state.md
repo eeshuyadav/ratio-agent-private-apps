@@ -1,43 +1,64 @@
 # STATE.json fields the skills read and write
 
-The memory layer (`builder-memory/`) owns storage, locking and the file
-format. These are the fields the skills depend on. If the memory layer names
-them differently, map them there, not in the skills.
+`builder-memory/` owns storage, locking and validation. The schema is
+`contract/schema/state.schema.json` (copy: `state.schema.json`). Unknown fields
+are rejected, so the skills use exactly these names. Skills never write the
+file: they put a patch under `state` in `.builder/updates.json`.
 
 ```json
 {
-  "app": "repeat-buyer-discount",
-  "mid": "m123",
-  "mode": "new",
+  "schemaVersion": 1,
+  "appId": "app_7f3a9c",
   "phase": "discovery",
-  "runtime": { "data": "tables" },
-  "intake": { "restated": "Give returning shoppers 10% off", "fit": "ok", "scopes": ["read_orders", "write_discounts"] },
-  "questions": {
-    "pending": "q3",
-    "asked": [{ "id": "q1", "topic": "who_counts_as_repeat", "answer": { "option_id": "two_orders" } }]
+  "pausedFrom": null,
+  "merchant": { "storeId": "store-0001", "mid": "m123" },
+  "liveVersion": null,
+  "draftVersion": null,
+  "openQuestion": {
+    "id": "q1",
+    "text": "Who should count as a repeat buyer?",
+    "options": [{ "id": "one_prior", "label": "Ordered at least once before" }, { "id": "two_prior", "label": "Ordered at least twice before" }],
+    "askedAt": "2026-12-23T10:00:00.000Z"
   },
-  "plan": { "hash": null, "version": 0 },
-  "gates": {
-    "plan": { "status": "pending", "hash": null, "action_id": null, "at": null },
-    "publish": { "status": "pending", "hash": null, "action_id": null, "at": null }
+  "kitVersion": "0.1.0",
+  "a2a": { "taskId": "task_01", "contextId": "app_7f3a9c" },
+  "work": {
+    "mode": "new",
+    "plan": { "cardId": null, "hash": null, "approvedHash": null },
+    "release": { "cardId": null, "version": null, "hash": null, "approvedHash": null, "testsPassed": false },
+    "slices": [{ "id": "S1", "title": "settings and admin", "status": "done" }],
+    "attempts": { "turns": 4, "fix": { "AC2": 1 } }
   },
-  "build": { "slices": [{ "id": "S1", "title": "settings and admin", "status": "done" }], "current": "S2" },
-  "attempts": { "turns": 4, "fix": { "AC2": 1 } },
-  "release": { "version": null, "hash": null, "test_report_id": null, "passed": false },
-  "live": { "version": null, "published_at": null },
-  "change": { "class": null, "request": null },
-  "history": [{ "phase": "intake", "skill": "intake", "turn_id": "t1", "at": "2026-12-23T10:00:00Z", "emitted": "question" }]
+  "createdAt": "2026-12-23T09:58:00.000Z",
+  "updatedAt": "2026-12-23T10:00:00.000Z",
+  "lastTurnAt": "2026-12-23T10:00:00.000Z",
+  "lastTurnId": "turn-4"
 }
 ```
 
-| Field | Values | Rule |
+| Field | Values | Who sets it |
 |---|---|---|
-| `mode` | `new`, `change`, `debug` | set by intake or change-request |
-| `phase` | `intake`, `discovery`, `plan`, `build`, `review`, `test`, `publish_confirm`, `publishing`, `live`, `closed` | each skill advances it on exit |
-| `runtime.data` | `tables`, `dynamodb` | read from `docs/runtime-status.md` at intake; decides which data shape the builder writes |
-| `gates.*.status` | `pending`, `approved` | only set to `approved` from a verified signed action whose hash matches |
-| `attempts.turns` | integer | incremented every turn; at 20 emit `problem` `stuck` |
-| `attempts.fix.<id>` | integer | incremented per failed fix of one check; at 3 emit `problem` `stuck` |
-| `history` | append only | one entry per turn |
+| `phase` | `intake`, `discovery`, `plan_pending`, `building`, `reviewing`, `testing`, `publish_pending`, `publishing`, `live`, `paused`, `failed` | each skill advances it on exit; `paused` only through the backend's `pause` |
+| `openQuestion` | `{id, text, options: [{id, label}] (2 to 5), askedAt}` or `null` | discovery, the same question it sends; cleared when answered |
+| `liveVersion`, `draftVersion` | release number (integer, `releases/vN/`) or `null` | backend `recordRelease` |
+| `kitVersion` | pinned at `createApp` | backend `upgradeKit` only |
+| `work.mode` | `new`, `change`, `debug` | intake, change-request, debugger |
+| `work.plan.cardId`, `work.plan.hash` | the last `plan_card` sent and its `planHash` | plan-writer |
+| `work.plan.approvedHash` | equals `hash` once approved | backend `recordApproval` only |
+| `work.release.cardId`, `version`, `hash` | the last `publish_card`, its semver and `versionHash` | publisher |
+| `work.release.testsPassed` | `true` only after a passing `test_report` for this build | tester; reset to `false` by builder on any code change |
+| `work.release.approvedHash` | equals `hash` once confirmed | backend `recordApproval` only |
+| `work.slices` | at most 20 `{id, title, status: todo, doing, done}` | plan-writer creates, builder advances |
+| `work.attempts.turns` | integer | incremented every turn; at 20 write `problem` |
+| `work.attempts.fix.<id>` | integer, at most 50 keys | incremented per failed fix of one check; at 3 write `problem` |
 
-Read-modify-write the whole object. Never drop fields you did not touch.
+Rules:
+
+- A gate is open when `approvedHash` equals `hash` and is not `null`.
+- The publish gate also needs the plan gate open and `testsPassed`.
+- Patches merge one level deep under `work`: `{"work": {"release":
+  {"testsPassed": true}}}` keeps the other release fields. `slices` and
+  `attempts` are replaced whole.
+- Things that do not fit a field (intake restatement, scopes, the runtime
+  data choice, asked questions, change class) go to `DECISIONS.md` or
+  `PRD.md`, not STATE.json.

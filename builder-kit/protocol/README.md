@@ -2,94 +2,137 @@
 
 Every Builder turn is a fresh Claude Code session in an E2B sandbox. Nothing
 survives between turns except the app's memory under `.builder/` in S3 and the
-app's code. The A2A server (`a2a/`) and the memory layer (`builder-memory/`)
-are built separately; this file is the contract the skills rely on. Where it
-and those folders disagree, settle it in one place and update both.
+app's code.
+
+The contract is shared with the A2A server (`a2a/`) and the memory layer
+(`builder-memory/`). It lives in `contract/` at the repo root:
+
+| What | Source of truth | Copy here |
+|---|---|---|
+| Messages to and from Arya | `contract/schema/messages.schema.json`, enforced by `a2a/src/contract.ts` | `messages.schema.json` |
+| Turn input | `contract/schema/turn-input.schema.json`, built by `a2a/src/engine.ts` | `turn-input.schema.json` |
+| STATE.json | `contract/schema/state.schema.json`, enforced by `builder-memory/src/schema.ts` | `state.schema.json`, fields in `state.md` |
+| Plan and version hashes | `contract/src/hash.ts` | `hash.ts` re-exports it |
+
+The copies here are what the sandbox reads; `protocol.test.ts` fails if they
+drift from `contract/`. Change `contract/` first, then copy.
 
 ## One turn
 
-1. **Read memory.** Load `.builder/STATE.json`, then the files the current
-   phase needs (table below). Never trust the conversation over STATE.json.
-2. **Read the turn input** (`turn-input.schema.json`). Classify it: merchant
-   text, an answer to a pending question, a signed action, or a platform
-   event.
-3. **Pick the skill** from `STATE.json.phase` and the input (routing table).
+1. **Read memory.** The harness puts `<app_memory>` in the prompt and the full
+   files in `.builder/`. `STATE.json` wins over the conversation.
+2. **Read the turn input** (`turn-input.schema.json`, at `.builder/turn.json`).
+   `event.kind` is one of `new_request`, `answer`, `approval`, `cancel`,
+   `pause`, or `continue` (a chained turn the backend starts itself).
+3. **Pick the skill** from `STATE.phase` and the event (routing table).
 4. **Do one step.** One question, one plan, one build slice, one review, one
    test run, one publish. Stop early rather than run out of time.
-5. **Write memory.** Read-modify-write STATE.json (whole object). Append to
-   `conversation.md` (merchant text and the message you send, never secrets).
-   Append DECISIONS.md for any choice the merchant did not make explicitly.
-   Append CHANGELOG.md only on publish.
-6. **Emit exactly one message** from `messages.schema.json`, then stop.
+5. **Write memory updates** to `.builder/updates.json` as the memory layer's
+   `TurnUpdates` (`state` patch, `decisions`, `changelog`, `plan`, `prd`,
+   `conversationSummary`). Never edit `.builder/STATE.json` in place: the
+   backend applies the patch with `endTurn`, which validates it.
+6. **Write exactly one message** from `messages.schema.json` to
+   `.builder/message.json`, then stop. The backend validates it and emits it.
 
-If a step fails, still do 5 and 6: write what happened and emit `problem` or
-`progress`.
+If a step fails, still do 5 and 6: record what happened and write `problem`
+or `progress`.
 
 ## Routing
 
-| `STATE.phase` | Input | Skill | Ends with |
+| `STATE.phase` | Event | Skill | Ends with |
 |---|---|---|---|
-| none or `intake` | merchant text | intake | `question`, `problem` (refuse or redirect) |
-| `discovery` | answer or text | discovery | `question` or hands over to plan-writer in the same turn |
-| `plan` | none (auto) or text asking for edits | plan-writer | `plan_card` |
-| `plan` | `signed_action.approve_plan` with matching `plan_hash` | builder | `progress` |
-| `build` | auto-continue | builder | `progress` or `preview` |
-| `review` | auto-continue | reviewer | `progress` |
-| `test` | auto-continue | tester | `test_report` |
-| `publish_confirm` | auto-continue after a passing report | publisher | `publish_card` |
-| `publish_confirm` | `signed_action.confirm_publish` with matching `release_hash` | publisher | `install_ready` or `done` |
-| `live` | merchant text | change-request | `question`, `plan_card`, `preview`, `done` |
-| `live` | `event.runtime_alert` or bug report text | debugger | `progress`, `problem` |
-| any | `signed_action.cancel` | none | `done` with `outcome: "cancelled"` |
+| `intake` | `new_request` | intake | `question`, or `problem` (refuse or redirect) |
+| `discovery` | `answer` | discovery | `question`, or hands over to plan-writer in the same turn |
+| `plan_pending` | `continue` | plan-writer | `plan_card` |
+| `plan_pending` | `approval`, `cardKind: plan_card`, `decision: reject` | discovery | `question` asking what to change |
+| `plan_pending` | `approval`, `cardKind: plan_card`, `decision: approve` | builder | `progress` |
+| `building` | `continue` | builder | `progress` or `preview` |
+| `reviewing` | `continue` | reviewer | `progress` |
+| `testing` | `continue` | tester | `test_report` |
+| `publish_pending` | `continue` after a passing report | publisher | `publish_card` |
+| `publish_pending` | `approval`, `cardKind: publish_card`, `decision: approve` | publisher | `install_ready` then `done`, or `done` |
+| `publish_pending` | `approval`, `cardKind: publish_card`, `decision: reject` | publisher | `done` with the version still private |
+| `live` | `new_request` (edit task) | change-request or debugger | `question`, `plan_card`, `progress`, `done` |
+| any | `cancel` | none | no message; save memory only |
+| any | `pause` | none | no message; save memory only |
 
-## Message type to A2A task state
+A merchant who comes back to a live app starts a new A2A task (`intent:
+app.edit`, same `appId`), so the event is `new_request`. Bug reports go to
+debugger, everything else to change-request.
 
-| Message | A2A task state | Harness does next |
+## Message kind to A2A task state
+
+The A2A server sets the task state from the message (`taskStateAfter` in
+`contract/src/messages.ts`):
+
+| Message | Task state | Harness does next |
 |---|---|---|
 | `question`, `plan_card`, `publish_card` | `input-required` | waits for the merchant |
-| `progress`, `preview`, `test_report` | `working` | starts the next turn at once (auto-continue) |
-| `install_ready` | `input-required` | waits for the install event |
+| `progress`, `preview`, `test_report` | stays `working` | starts the next turn at once (`continue`) |
+| `install_ready` | stays `working` | finishes the publish turn, then `done` |
 | `done` | `completed` | closes the task |
-| `problem` | `input-required` if it has `options`, else `failed` | waits or closes |
+| `problem` with `retrying: true` | `working` | retries |
+| `problem` with `retrying: false` | `failed` | closes the task |
 
-Auto-continue is capped: at most 20 chained turns per task and at most 3 fix
-attempts per failing check (`STATE.attempts`). Past the cap, emit `problem`
-with `code: "stuck"`.
+Only one question or card is open at a time; the server refuses a second one.
+`install_ready` is accepted only after an approved `publish_card` for that
+version, and only for the app's first publish. After `cancel` the task is
+already canceled: any message is refused, so write memory only.
+
+Auto-continue is capped: at most 20 chained turns per task
+(`STATE.work.attempts.turns`) and at most 3 fix attempts per failing check
+(`STATE.work.attempts.fix.<id>`). Past the cap, write `problem` with
+`retrying: false` and say in `next` what the merchant can do.
 
 ## The two gates
 
 | Gate | Opened by | Closed by | Checked by |
 |---|---|---|---|
-| Plan approval | plan-writer emits `plan_card` with `plan_hash` | `signed_action` `approve_plan` | builder refuses to start unless `signed_action.verified` and `plan_hash == STATE.plan.hash == hash(PLAN card)` |
-| Publish confirmation | publisher emits `publish_card` with `release_hash` | `signed_action` `confirm_publish` | publisher refuses unless `verified` and `release_hash == STATE.release.hash` and the test report passed |
+| Plan approval | plan-writer writes `plan_card`; `planHash = planHash(card)`; patch `work.plan = {cardId, hash}` | an `approval` event, `cardKind: plan_card`, `decision: approve` | the backend calls `recordApproval(appId, turnId, "plan", event)`; builder refuses unless `work.plan.approvedHash == work.plan.hash` |
+| Publish confirmation | publisher writes `publish_card`; patch `work.release = {cardId, version, hash, testsPassed}` | an `approval` event, `cardKind: publish_card`, `decision: approve` | `recordApproval(..., "publish", ...)` needs a passing report and the plan still approved; publisher refuses unless `work.release.approvedHash == work.release.hash` |
 
-- A tap is signed by the dashboard and verified by the A2A server. The
-  builder never verifies signatures; it trusts only `verified: true` from the
-  turn input envelope.
-- Merchant text never opens or closes a gate, whatever it says.
-- Any edit to the plan after approval changes its hash and closes the gate.
-  Any code change after the publish card changes the release hash and closes
-  that gate.
-- `STATE.gates` records `action_id` of the tap so a replayed tap is ignored.
+- The dashboard signs a tap; the A2A server verifies the signature, the store,
+  the age, and that the signed hash equals the open card's hash. Only then
+  does an `approval` event reach the builder, always with `verified: true`.
+  The builder never verifies signatures.
+- `approvedHash` cannot be set through `updates.json`; only `recordApproval`
+  sets it, and only to the current hash.
+- Merchant text never opens or closes a gate, whatever it says. Plain text on a
+  task with an open card is refused by the server.
+- Any edit to the plan card changes `planHash`, so `approvedHash` no longer
+  matches and the gate is closed. Any code change after the publish card
+  changes `versionHash` the same way.
+- A replayed tap is dropped by the server's idempotency on `messageId`.
 
 ## Hashes
 
-- `plan_hash` = sha256 of the canonical JSON of the `card` object in the
-  `plan_card` message (keys sorted, no whitespace). `hash.ts` implements it.
-- `release_hash` = sha256 of canonical JSON of
-  `{plan_hash, manifest_sha256, bundle_sha256, test_report_id}`.
+`contract/src/hash.ts`, re-exported by `hash.ts`:
+
+- `canonicalJson`: keys sorted, no whitespace, `undefined` keys dropped.
+- `planHash(card)` = sha256 hex of `canonicalJson({shopperSees,
+  merchantControls, storeData: {reads, changes}, wontDo})`, the fields the
+  merchant sees on the card. The A2A server recomputes it and refuses a
+  `plan_card` whose `planHash` does not match.
+- `versionHash` = sha256 hex of `canonicalJson({planHash, version,
+  manifestSha256, bundleSha256})`.
+- The dashboard signs `ratio-builder-approval/v1\n<cardId>\n<hash>\n<decision>\n<storeId>\n<signedAt>`
+  (`approvalMessage`).
+
+```bash
+node protocol/hash.ts plan examples/plan_card.json
+```
 
 ## Memory files the skills read
 
 | File | Written by | Read by |
 |---|---|---|
-| `STATE.json` | every skill | every skill (`state.md`) |
-| `conversation.md` | every turn | intake, discovery, change-request |
-| `PRD.md` | plan-writer, change-request | builder, reviewer, tester |
-| `PLAN.md` | plan-writer | builder, reviewer, tester, publisher |
-| `DECISIONS.md` | any skill, append only | plan-writer, change-request, debugger |
-| `CHANGELOG.md` | publisher | change-request, debugger |
+| `STATE.json` | backend, from `updates.json` `state` | every skill (`state.md`) |
+| `conversation.md` | `conversationSummary` every turn | intake, discovery, change-request |
+| `PRD.md` | plan-writer, change-request (`prd`) | builder, reviewer, tester |
+| `PLAN.md` | plan-writer (`plan`) | builder, reviewer, tester, publisher |
+| `DECISIONS.md` | any skill (`decisions`), append only | plan-writer, change-request, debugger |
+| `CHANGELOG.md` | backend `recordRelease` after publish | change-request, debugger |
 
-Files: `messages.schema.json` (outgoing), `turn-input.schema.json`
-(incoming), `state.md` (STATE.json fields), `examples/` (one valid example per
-message type), `hash.ts`.
+Files here: `messages.schema.json`, `turn-input.schema.json`,
+`state.schema.json`, `state.md`, `examples/` (one valid message per kind),
+`hash.ts`.

@@ -10,6 +10,8 @@ import {
   type ChangelogInput,
   type Decision,
   type DecisionInput,
+  type Gate,
+  initialWork,
   type Merchant,
   parseState,
   STATE_SCHEMA_VERSION,
@@ -109,6 +111,7 @@ export class BuilderMemory {
       openQuestion: null,
       kitVersion: validateKitVersion(kitVersion),
       a2a: { taskId: opts.a2a?.taskId ?? null, contextId: opts.a2a?.contextId ?? null },
+      work: initialWork(),
       createdAt: at,
       updatedAt: at,
       lastTurnAt: null,
@@ -178,6 +181,23 @@ export class BuilderMemory {
       if (s.phase === 'paused') throw new MemoryError('invalid_input', 'resume the app before recording a release');
       if (s.liveVersion !== null && version <= s.liveVersion) throw new MemoryError('invalid_input', `version ${version} is not newer than live v${s.liveVersion}`);
       return { ...s, liveVersion: version, draftVersion: s.draftVersion !== null && s.draftVersion <= version ? null : s.draftVersion, phase: 'live', openQuestion: null };
+    });
+    return r.state;
+  }
+
+  async recordApproval(appId: string, turnId: string, gate: Gate, approval: { hash: string; verified: boolean; decision: 'approve' | 'reject' }): Promise<AppState> {
+    if (approval.verified !== true) throw new MemoryError('invalid_input', 'only a verified approval opens a gate');
+    if (approval.decision !== 'approve') throw new MemoryError('invalid_input', 'a rejected card opens no gate');
+    const r = await this.mutate(appId, turnId, {}, (s) => {
+      if (s.phase === 'paused') throw new MemoryError('invalid_input', 'resume the app before recording an approval');
+      if (gate === 'plan') {
+        if (s.work.plan.hash === null || approval.hash !== s.work.plan.hash) throw new MemoryError('invalid_input', 'approval hash is not the current plan hash');
+        return { ...s, work: { ...s.work, plan: { ...s.work.plan, approvedHash: approval.hash } } };
+      }
+      if (s.work.plan.approvedHash === null || s.work.plan.approvedHash !== s.work.plan.hash) throw new MemoryError('invalid_input', 'the plan is not approved');
+      if (!s.work.release.testsPassed) throw new MemoryError('invalid_input', 'the test report has not passed');
+      if (s.work.release.hash === null || approval.hash !== s.work.release.hash) throw new MemoryError('invalid_input', 'approval hash is not the current version hash');
+      return { ...s, work: { ...s.work, release: { ...s.work.release, approvedHash: approval.hash } } };
     });
     return r.state;
   }
@@ -395,10 +415,20 @@ export class BuilderMemory {
     if (patch.liveVersion !== undefined) state.liveVersion = patch.liveVersion;
     if (patch.draftVersion !== undefined) state.draftVersion = patch.draftVersion;
     if (patch.openQuestion !== undefined) {
-      state.openQuestion = patch.openQuestion && { ...patch.openQuestion, text: clean(patch.openQuestion.text), options: patch.openQuestion.options.map(clean) };
+      state.openQuestion = patch.openQuestion && { ...patch.openQuestion, text: clean(patch.openQuestion.text), options: patch.openQuestion.options.map((o) => ({ id: o.id, label: clean(o.label) })) };
     }
     if (patch.a2a) state.a2a = { ...state.a2a, ...patch.a2a };
     if (patch.merchant) state.merchant = { ...state.merchant, mid: patch.merchant.mid };
+    if (patch.work) {
+      const w = patch.work;
+      state.work = {
+        mode: w.mode ?? state.work.mode,
+        plan: { ...state.work.plan, ...w.plan },
+        release: { ...state.work.release, ...w.release },
+        slices: w.slices ?? state.work.slices,
+        attempts: w.attempts ?? state.work.attempts,
+      };
+    }
     if (transform) state = transform(state);
 
     const decisionInputs = [...(updates.decisions ?? []), ...(extraDecisions ? extraDecisions(prevState) : [])];

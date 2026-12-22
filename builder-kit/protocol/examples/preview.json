@@ -1,1 +1,5 @@
-{ "type": "preview", "task_id": "task_01", "app": "repeat-buyer-discount", "turn_id": "t3", "phase": "build", "text": "It is installed on your test store. Take a look while I run the tests.", "url": "https://test-store.example/cart", "screenshots": [{ "label": "Cart page", "url": "s3://builder/repeat-buyer-discount/shots/cart.png" }], "what_to_look_at": ["The note above the cart total", "The settings screen in your dashboard"] }
+{
+  "kind": "preview",
+  "url": "https://preview.example.test/app_7f3a9c/",
+  "expiresAt": "2026-12-24T10:00:00.000Z"
+}

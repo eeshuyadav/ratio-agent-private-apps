@@ -1,13 +1,14 @@
 ---
 name: debugger
-description: Investigates a bug in a live app from the merchant's report or a runtime alert, reads the logs, reproduces it on the sandbox store, fixes forward from the live release and adds a regression check. Use when phase is live and the turn carries event.runtime_alert, or the merchant says something is broken, wrong or missing.
+description: Investigates a bug in a live app from the merchant's report or a runtime alert, reads the logs, reproduces it on the sandbox store, fixes forward from the live release and adds a regression check. Use when phase is live and the merchant says something is broken, wrong or missing (a new_request on an edit task), or the harness hands over a runtime alert.
 ---
 
 # debugger
 
 ## Inputs
-- Turn input (text or `event.runtime_alert`), `STATE.json`, `PLAN.md`,
-  `CHANGELOG.md`, `DECISIONS.md`.
+- Turn input (`event.kind: "new_request"` with the merchant's text),
+  `STATE.json`, `PLAN.md`, `CHANGELOG.md`, `DECISIONS.md`. Runtime alerts
+  are not an A2A event yet; the harness passes them as text.
 - App logs for the merchant (`app`, `mid`, `rid` fields from `ctx.log` and
   the shim's `handled` / `handler failed` lines), dead-letter entries for the
   app.
@@ -18,10 +19,10 @@ description: Investigates a bug in a live app from the merchant's report or a ru
    when. If the report lacks the page or time, ask one `question` and stop.
 2. Read logs for the window: `handler failed` with error and stack, 429s,
    504s, dead letters. Match against `reference/playbook.md`.
-3. Reproduce on the sandbox store from `STATE.live.version`. No repro after
-   2 attempts: emit `problem` `runtime_error` with what was checked and
-   options ("Send me a screenshot", "Try again tomorrow", "Roll back to
-   <previous version>").
+3. Reproduce on the sandbox store from the live release. No repro after 2
+   attempts: write `problem`, `retrying: false`, `what` = what was checked,
+   `next` = "Send me a screenshot, try again tomorrow, or roll back to
+   <previous version>".
 4. Write a failing check first: a unit test for the pure function, or a new
    acceptance item `ACn` "<symptom> does not happen" in PLAN.md.
 5. Fix forward in the code of the live version. Never edit stored items in
@@ -29,7 +30,8 @@ description: Investigates a bug in a live app from the merchant's report or a ru
 6. Classify the fix: behaviour as planned is a bug (no plan gate, but
    reviewer, tester and the publish gate still apply); behaviour that
    changes the plan is a change request (hand to change-request).
-7. Append DECISIONS.md: root cause, fix, regression check.
+7. Add decisions: root cause, fix, regression check. `state.work.mode:
+   "debug"`.
 
 ## Ends with exactly one message
 `progress` (fix found, moving to review), `question` (missing detail) or
@@ -39,5 +41,5 @@ description: Investigates a bug in a live app from the merchant's report or a ru
 - A regression check exists and failed before the fix, passes after.
 - The fix goes through reviewer, tester and publisher; the publish gate is
   never skipped, even for a one-line fix.
-- After 3 failed fix attempts: `problem` `stuck`, offer rollback to the
-  previous version in CHANGELOG.md.
+- After 3 failed fix attempts: `problem` with `retrying: false`, offering
+  rollback to the previous version in CHANGELOG.md.

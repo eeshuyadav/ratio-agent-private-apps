@@ -6,7 +6,7 @@ Every Builder turn is a fresh Claude Code session in a fresh E2B sandbox. Nothin
 
 This is not the chat transcript. It is one set of files per app, stored in S3 next to the app's code, loaded at the start of every turn and saved at the end.
 
-The package stands alone. It does not depend on the A2A server or on `src/`. A builder backend calls it at turn start and turn end.
+The package does not depend on the A2A server or on `src/`. It imports the shared STATE.json types, phases, id patterns and file names from the repo's dependency-free `contract/` folder; `contract/schema/state.schema.json` is the JSON Schema of the same shape. A builder backend calls it at turn start and turn end.
 
 ## Layout
 
@@ -42,6 +42,13 @@ The local backend uses the same keys under a directory (`BUILDER_MEMORY_DIR`, de
   "openQuestion": null,
   "kitVersion": "1.4.0",
   "a2a": { "taskId": "task-1", "contextId": "ctx-1" },
+  "work": {
+    "mode": "change",
+    "plan": { "cardId": "plan-4", "hash": "<sha256 hex>", "approvedHash": "<sha256 hex>" },
+    "release": { "cardId": "publish-3", "version": "1.2.0", "hash": "<sha256 hex>", "approvedHash": "<sha256 hex>", "testsPassed": true },
+    "slices": [{ "id": "S1", "title": "settings and admin", "status": "done" }],
+    "attempts": { "turns": 6, "fix": {} }
+  },
   "createdAt": "2026-11-20T09:00:00.000Z",
   "updatedAt": "2026-12-01T10:00:00.000Z",
   "lastTurnAt": "2026-12-01T10:00:00.000Z",
@@ -49,10 +56,12 @@ The local backend uses the same keys under a directory (`BUILDER_MEMORY_DIR`, de
 }
 ```
 
-- `phase` is one of `intake`, `discovery`, `plan_pending`, `building`, `testing`, `publish_pending`, `live`, `paused`, `failed`. Anything else is rejected.
+- `phase` is one of `intake`, `discovery`, `plan_pending`, `building`, `reviewing`, `testing`, `publish_pending`, `publishing`, `live`, `paused`, `failed`. Anything else is rejected.
 - `schemaVersion` must be `1`. A future version is rejected rather than guessed at.
 - Unknown fields are rejected.
-- `openQuestion` is `{ id, text, options[], askedAt }` or `null`.
+- `openQuestion` is `{ id, text, options: [{ id, label }] (2 to 5, as in the A2A question), askedAt }` or `null`.
+- `liveVersion` and `draftVersion` are release numbers (`releases/vN/`). The version the merchant sees on the publish card is the semver string in `work.release.version`.
+- `work` holds the builder kit's working state: `mode` (`new`, `change`, `debug`), the plan gate (`cardId`, `hash`, `approvedHash`), the release gate (`cardId`, `version`, `hash`, `approvedHash`, `testsPassed`), up to 20 build `slices`, and `attempts` (`turns`, `fix` per check). Hashes are sha256 hex from `contract/src/hash.ts`. A gate is open when `approvedHash` equals `hash`.
 - `pausedFrom` is set only while `phase` is `paused`, so `resume` can restore it.
 - Ids (`storeId`, `mid`, A2A ids, turn ids) are `A-Z a-z 0-9 . _ : -`, at most 128 chars.
 
@@ -121,7 +130,8 @@ STATE, the open question and PLAN are never trimmed. Every trim is recorded in `
 
 ```ts
 type TurnUpdates = {
-  state?: { phase?, liveVersion?, draftVersion?, openQuestion?, a2a?: { taskId?, contextId? }, merchant?: { mid } };
+  state?: { phase?, liveVersion?, draftVersion?, openQuestion?, a2a?: { taskId?, contextId? }, merchant?: { mid },
+            work?: { mode?, plan?: { cardId?, hash? }, release?: { cardId?, version?, hash?, testsPassed? }, slices?, attempts? } };
   decisions?: { id?, question, answer, reason, at? }[];
   changelog?: { version, summary, at? };
   conversationSummary?: string;
@@ -140,7 +150,7 @@ Append-only rules for DECISIONS and CHANGELOG: new content is always "every exis
 
 A `conflict` releases the lease: the backend should start a new turn and redo the work on fresh memory. A validation error keeps the lease, so the same turn can call `endTurn` again with corrected updates.
 
-`STATE.phase` cannot be set to `paused` through a patch, and `kitVersion` cannot be changed through a patch.
+`STATE.phase` cannot be set to `paused` through a patch, `kitVersion` cannot be changed through a patch, and `work.plan.approvedHash` and `work.release.approvedHash` cannot be set through a patch. `work.plan` and `work.release` merge field by field; `slices` and `attempts` are replaced whole.
 
 ### Other calls
 
@@ -150,6 +160,7 @@ A `conflict` releases the lease: the backend should start a new turn and redo th
 | `abortTurn(appId, turnId)` | Releases the lease without writing. |
 | `renewLease(appId, turnId)` | Extends the lease for long turns. Call it every few minutes. |
 | `recordDecision(appId, turnId, decision)` | Appends one decision. Works inside the open turn with the same `turnId`, or takes its own short lease. |
+| `recordApproval(appId, turnId, gate, { hash, verified, decision })` | Opens the `plan` or `publish` gate: sets `approvedHash`. Refuses unless `verified` is `true`, `decision` is `approve` and `hash` is the current gate hash; the publish gate also needs `testsPassed` and an approved plan. Call it with the A2A `approval` event. |
 | `recordRelease(appId, version, summary, { turnId? })` | Appends to CHANGELOG, sets `liveVersion`, `phase: live`, clears the open question and a draft version that is now released. The version must be newer than the live one. |
 | `pause(appId, { reason?, turnId? })` / `resume(appId, { turnId? })` | `paused` with `pausedFrom`, and back. A reason is recorded as a decision. A paused app refuses phase changes until resumed. |
 | `upgradeKit(appId, turnId, kitVersion, reason)` | The only way to change the pinned kit. Records a decision. |

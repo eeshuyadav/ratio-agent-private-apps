@@ -1,0 +1,18 @@
+{
+  "kind": "question",
+  "questionId": "q1",
+  "text": "Pick",
+  "options": [
+    {
+      "id": "a",
+      "label": "A"
+    },
+    {
+      "id": "b",
+      "label": "B"
+    }
+  ],
+  "allowFreeText": false,
+  "why": "x",
+  "default_option_id": "a"
+}

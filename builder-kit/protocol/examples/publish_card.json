@@ -1,1 +1,13 @@
-{ "type": "publish_card", "task_id": "task_01", "app": "repeat-buyer-discount", "turn_id": "t3", "phase": "publish_confirm", "text": "Ready to go live on your store only. Confirm to publish.", "release_hash": "0000000000000000000000000000000000000000000000000000000000000000", "version": "1.0.0", "changes": ["New: 10% off for repeat buyers, off until you switch it on"], "test_report_id": "tr_01", "visible_to": "this_store_only", "actions": ["confirm_publish", "not_now"] }
+{
+  "kind": "publish_card",
+  "cardId": "publish-1",
+  "version": "1.0.0",
+  "versionHash": "b7ed4de60c8a699b57d841e576c1b92094b54215f0bf0b438b69a1c848daeacd",
+  "goesLive": [
+    "10% off for repeat buyers, off until you switch it on"
+  ],
+  "canAccess": [
+    "Read orders",
+    "Create discounts"
+  ]
+}

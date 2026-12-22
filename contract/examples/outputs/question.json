@@ -1,0 +1,21 @@
+{
+  "kind": "question",
+  "questionId": "q1",
+  "text": "Who should count as a repeat buyer?",
+  "options": [
+    {
+      "id": "one_prior",
+      "label": "Ordered at least once before"
+    },
+    {
+      "id": "two_prior",
+      "label": "Ordered at least twice before"
+    },
+    {
+      "id": "spent_over",
+      "label": "Spent over an amount before"
+    }
+  ],
+  "allowFreeText": true,
+  "why": "This decides who sees the 10% off."
+}

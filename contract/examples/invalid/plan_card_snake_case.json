@@ -1,0 +1,23 @@
+{
+  "kind": "plan_card",
+  "cardId": "plan-1",
+  "planHash": "57950248e3c7069a271074e807e097dec0ec7ff642336e0f1989e919322107d0",
+  "shoppers_see": [
+    "A note on the cart page: 'Welcome back, 10% off applied'",
+    "The discount at checkout"
+  ],
+  "merchantControls": [],
+  "storeData": {
+    "reads": [
+      "Past orders of the signed-in shopper"
+    ],
+    "changes": [
+      "A discount on the shopper's cart"
+    ]
+  },
+  "wontDo": [
+    "Apply to guest shoppers",
+    "Stack with other discount codes",
+    "Email or message shoppers"
+  ]
+}

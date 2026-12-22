@@ -1,11 +1,12 @@
+import { CONTRACT_VERSION, HASH_HEX, ISO_UTC, LIMITS, OUT_ID, planHash, SEMVER, WIRE_ID } from '../../contract/src/index.ts';
 import { fail } from './errors.ts';
 import type { Artifact, AryaInput, BuilderOutput, Message, Option, Part, TestItem } from './types.ts';
 
-export const TEXT_MAX = 4000;
-export const CONTRACT_VERSION = '1.0.0';
-const ID = /^[\x21-\x7e]{1,128}$/;
-const SHORT = 500;
-const LIST = 20;
+export { CONTRACT_VERSION };
+export const TEXT_MAX = LIMITS.inputText;
+const ID = WIRE_ID;
+const SHORT: number = LIMITS.short;
+const LIST: number = LIMITS.list;
 
 type Rec = Record<string, unknown>;
 const isRec = (v: unknown): v is Rec => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -74,7 +75,7 @@ function parseData(d: Rec): AryaInput {
     case 'new_request': {
       onlyKeys(d, ['kind', 'text', 'storeFacts', 'appId'], 'new_request');
       if (d.storeFacts !== undefined && !isRec(d.storeFacts)) fail('invalid_request', { detail: 'storeFacts must be an object' });
-      if (d.storeFacts !== undefined && JSON.stringify(d.storeFacts).length > 8 * 1024) fail('invalid_request', { detail: 'storeFacts is over 8 KiB' });
+      if (d.storeFacts !== undefined && JSON.stringify(d.storeFacts).length > LIMITS.storeFactsBytes) fail('invalid_request', { detail: 'storeFacts is over 8 KiB' });
       return { kind: 'new_request', text: text(d.text, 'text'), storeFacts: (d.storeFacts as Rec | undefined) ?? {}, appId: d.appId === undefined || d.appId === null ? null : id(d.appId, 'appId') };
     }
     case 'answer': {
@@ -161,7 +162,7 @@ export function parseSend(params: unknown, metadataKey: string): ParsedSend {
   return { messageId, taskId, contextId, meta, input, historyLength, returnImmediately, message };
 }
 
-function short(v: unknown, name: string, max = SHORT): string {
+function short(v: unknown, name: string, max: number = SHORT): string {
   if (typeof v !== 'string' || v.trim() === '' || v.length > max) throw new Error(`${name} must be 1 to ${max} characters`);
   return v;
 }
@@ -172,76 +173,115 @@ function list(v: unknown, name: string, min = 0): string[] {
 }
 
 function outId(v: unknown, name: string): string {
-  if (typeof v !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(v)) throw new Error(`${name} must be a plain id`);
+  if (typeof v !== 'string' || !OUT_ID.test(v)) throw new Error(`${name} must be a plain id`);
+  return v;
+}
+
+function hashOf(v: unknown, name: string): string {
+  if (typeof v !== 'string' || !HASH_HEX.test(v)) throw new Error(`${name} must be a lowercase hex sha256`);
+  return v;
+}
+
+function semver(v: unknown, name: string): string {
+  if (typeof v !== 'string' || !SEMVER.test(v)) throw new Error(`${name} must be a version like 1.2.0`);
+  return v;
+}
+
+function isoTime(v: unknown, name: string): string {
+  if (typeof v !== 'string' || !ISO_UTC.test(v) || Number.isNaN(Date.parse(v))) throw new Error(`${name} must be an ISO UTC time`);
   return v;
 }
 
 function httpsOrLocal(v: unknown, name: string): string {
-  const s = short(v, name, 2000);
+  const s = short(v, name, LIMITS.url);
   const u = URL.canParse(s) ? new URL(s) : null;
   if (!u || (u.protocol !== 'https:' && !(u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost')))) throw new Error(`${name} must be an https URL`);
   return s;
 }
 
+const OUTPUT_KEYS: Record<string, readonly string[]> = {
+  question: ['kind', 'questionId', 'text', 'options', 'allowFreeText', 'multiSelect', 'why'],
+  plan_card: ['kind', 'cardId', 'planHash', 'shopperSees', 'merchantControls', 'storeData', 'wontDo'],
+  progress: ['kind', 'text'],
+  preview: ['kind', 'url', 'expiresAt'],
+  test_report: ['kind', 'passed', 'items'],
+  publish_card: ['kind', 'cardId', 'version', 'versionHash', 'goesLive', 'canAccess'],
+  install_ready: ['kind', 'version', 'installUrl'],
+  done: ['kind', 'summary', 'changes', 'version'],
+  problem: ['kind', 'what', 'next', 'retrying'],
+};
+
+function strictKeys(o: Rec, allowed: readonly string[], where: string): void {
+  for (const k of Object.keys(o)) if (!allowed.includes(k)) throw new Error(`unknown field ${k} in ${where}`);
+}
+
 export function validateOutput(raw: unknown): BuilderOutput {
   if (!isRec(raw)) throw new Error('output must be an object');
   const o = raw;
+  const allowed = typeof o.kind === 'string' ? OUTPUT_KEYS[o.kind] : undefined;
+  if (!allowed) throw new Error('unknown output kind');
+  strictKeys(o, allowed, String(o.kind));
   switch (o.kind) {
     case 'question': {
-      if (!Array.isArray(o.options) || o.options.length < 2 || o.options.length > 5) throw new Error('a question needs 2 to 5 options');
+      if (!Array.isArray(o.options) || o.options.length < LIMITS.optionsMin || o.options.length > LIMITS.optionsMax) throw new Error(`a question needs ${LIMITS.optionsMin} to ${LIMITS.optionsMax} options`);
       const seen = new Set<string>();
       const options: Option[] = (o.options as unknown[]).map((x, i) => {
         if (!isRec(x)) throw new Error(`options[${i}] must be an object`);
+        strictKeys(x, ['id', 'label'], `options[${i}]`);
         const oid = outId(x.id, `options[${i}].id`);
         if (seen.has(oid)) throw new Error('option ids must be unique');
         seen.add(oid);
-        return { id: oid, label: short(x.label, `options[${i}].label`, 80) };
+        return { id: oid, label: short(x.label, `options[${i}].label`, LIMITS.optionLabel) };
       });
       if (typeof o.allowFreeText !== 'boolean') throw new Error('allowFreeText must be a boolean');
-      return { kind: 'question', questionId: outId(o.questionId, 'questionId'), text: short(o.text, 'text', 1000), options, allowFreeText: o.allowFreeText, ...(o.multiSelect === true ? { multiSelect: true } : {}), why: short(o.why, 'why') };
+      if (o.multiSelect !== undefined && typeof o.multiSelect !== 'boolean') throw new Error('multiSelect must be a boolean');
+      return { kind: 'question', questionId: outId(o.questionId, 'questionId'), text: short(o.text, 'text', LIMITS.questionText), options, allowFreeText: o.allowFreeText, ...(o.multiSelect === true ? { multiSelect: true } : {}), why: short(o.why, 'why') };
     }
     case 'plan_card': {
       if (!isRec(o.storeData)) throw new Error('storeData must be an object');
-      return {
-        kind: 'plan_card',
-        cardId: outId(o.cardId, 'cardId'),
-        planHash: outId(o.planHash, 'planHash'),
+      strictKeys(o.storeData, ['reads', 'changes'], 'storeData');
+      const content = {
         shopperSees: list(o.shopperSees, 'shopperSees', 1),
         merchantControls: list(o.merchantControls, 'merchantControls'),
         storeData: { reads: list(o.storeData.reads, 'storeData.reads'), changes: list(o.storeData.changes, 'storeData.changes') },
         wontDo: list(o.wontDo, 'wontDo', 1),
       };
+      const claimed = hashOf(o.planHash, 'planHash');
+      if (claimed !== planHash(content)) throw new Error('planHash is not the hash of this plan card');
+      return { kind: 'plan_card', cardId: outId(o.cardId, 'cardId'), planHash: claimed, ...content };
     }
     case 'progress':
-      return { kind: 'progress', text: short(o.text, 'text', 200) };
+      return { kind: 'progress', text: short(o.text, 'text', LIMITS.progressText) };
     case 'preview':
-      if (typeof o.expiresAt !== 'string' || Number.isNaN(Date.parse(o.expiresAt))) throw new Error('expiresAt must be an ISO time');
-      return { kind: 'preview', url: httpsOrLocal(o.url, 'url'), expiresAt: o.expiresAt };
+      return { kind: 'preview', url: httpsOrLocal(o.url, 'url'), expiresAt: isoTime(o.expiresAt, 'expiresAt') };
     case 'test_report': {
-      if (typeof o.passed !== 'boolean' || !Array.isArray(o.items) || o.items.length < 1 || o.items.length > 50) throw new Error('test_report needs passed and 1 to 50 items');
+      if (typeof o.passed !== 'boolean' || !Array.isArray(o.items) || o.items.length < 1 || o.items.length > LIMITS.testItemsMax) throw new Error(`test_report needs passed and 1 to ${LIMITS.testItemsMax} items`);
       const items: TestItem[] = (o.items as unknown[]).map((x, i) => {
         if (!isRec(x)) throw new Error(`items[${i}] must be an object`);
+        strictKeys(x, ['name', 'type', 'result', 'screenshots', 'note'], `items[${i}]`);
         if (x.type !== 'screen' && x.type !== 'flow') throw new Error(`items[${i}].type must be screen or flow`);
         if (x.result !== 'pass' && x.result !== 'fail') throw new Error(`items[${i}].result must be pass or fail`);
-        const shots = Array.isArray(x.screenshots) ? x.screenshots : [];
-        if (shots.length > 10) throw new Error(`items[${i}] has too many screenshots`);
-        return { name: short(x.name, `items[${i}].name`, 120), type: x.type, result: x.result, screenshots: shots.map((s, j) => httpsOrLocal(s, `items[${i}].screenshots[${j}]`)), ...(x.note === undefined ? {} : { note: short(x.note, `items[${i}].note`) }) };
+        if (!Array.isArray(x.screenshots)) throw new Error(`items[${i}].screenshots must be a list`);
+        if (x.screenshots.length > LIMITS.screenshotsMax) throw new Error(`items[${i}] has too many screenshots`);
+        return { name: short(x.name, `items[${i}].name`, LIMITS.testItemName), type: x.type, result: x.result, screenshots: x.screenshots.map((s, j) => httpsOrLocal(s, `items[${i}].screenshots[${j}]`)), ...(x.note === undefined ? {} : { note: short(x.note, `items[${i}].note`) }) };
       });
+      if (o.passed && items.some((i) => i.result !== 'pass')) throw new Error('a passed test_report cannot hold a failing item');
       return { kind: 'test_report', passed: o.passed, items };
     }
     case 'publish_card':
       return {
         kind: 'publish_card',
         cardId: outId(o.cardId, 'cardId'),
-        version: outId(o.version, 'version'),
-        versionHash: outId(o.versionHash, 'versionHash'),
+        version: semver(o.version, 'version'),
+        versionHash: hashOf(o.versionHash, 'versionHash'),
         goesLive: list(o.goesLive, 'goesLive', 1),
         canAccess: list(o.canAccess, 'canAccess'),
       };
     case 'install_ready':
-      return { kind: 'install_ready', version: outId(o.version, 'version'), ...(o.installUrl === undefined ? {} : { installUrl: httpsOrLocal(o.installUrl, 'installUrl') }) };
+      return { kind: 'install_ready', version: semver(o.version, 'version'), ...(o.installUrl === undefined ? {} : { installUrl: httpsOrLocal(o.installUrl, 'installUrl') }) };
     case 'done':
-      return { kind: 'done', summary: short(o.summary, 'summary', 1000), changes: list(o.changes, 'changes'), version: o.version === null ? null : outId(o.version, 'version') };
+      if (!('version' in o)) throw new Error('done needs version, null when nothing was published');
+      return { kind: 'done', summary: short(o.summary, 'summary', LIMITS.summary), changes: list(o.changes, 'changes'), version: o.version === null ? null : semver(o.version, 'version') };
     case 'problem':
       if (typeof o.retrying !== 'boolean') throw new Error('retrying must be a boolean');
       return { kind: 'problem', what: short(o.what, 'what'), next: short(o.next, 'next'), retrying: o.retrying };

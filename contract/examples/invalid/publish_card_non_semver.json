@@ -1,0 +1,10 @@
+{
+  "kind": "publish_card",
+  "cardId": "publish-1",
+  "version": "v3",
+  "versionHash": "b7ed4de60c8a699b57d841e576c1b92094b54215f0bf0b438b69a1c848daeacd",
+  "goesLive": [
+    "x"
+  ],
+  "canAccess": []
+}

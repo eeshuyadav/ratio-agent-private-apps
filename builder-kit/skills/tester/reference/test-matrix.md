@@ -6,7 +6,7 @@
 | Admin | Open every admin screen | screenshot per screen, no console errors |
 | Settings | For each setting: save a valid value, reload, value persists | screenshot before and after reload |
 | Settings | For each bounded setting: save an out-of-range value | 400 with a shop-language message shown in the UI |
-| Widget | With `active: true`: visit each page in `shoppers_see` | screenshot per page, desktop and mobile width |
+| Widget | With `active: true`: visit each page in the card's `shopperSees` | screenshot per page, desktop and mobile width |
 | Widget | With `active: false` | widget absent on every page |
 | Webhook | Send a signed test event per topic through the gateway (`POST /<app>/webhook`) | 200, handler log line, expected data change |
 | Webhook | Send the same event id twice | second is a duplicate, data changed once |
