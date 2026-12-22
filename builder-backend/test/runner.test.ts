@@ -80,7 +80,7 @@ test('a scripted turn streams start, delta, tool, fence and exactly one result',
   const { out, frames, kinds } = await run(spec);
   assert.equal(out.exitCode, 0);
   assert.equal(kinds[0], 'start');
-  assert.deepEqual(kinds.filter((k) => k !== 'session' && k !== 'keepalive'), ['start', 'delta', 'tool', 'fence', 'tool', 'result']);
+  assert.deepEqual(kinds.filter((k) => k !== 'session' && k !== 'keepalive' && k !== 'step'), ['start', 'delta', 'tool', 'fence', 'tool', 'result']);
   assert.equal(kinds.filter((k) => k === 'result' || k === 'error').length, 1);
   const fence = frames.find((f) => f.t === 'fence');
   assert.deepEqual(fence && fence.t === 'fence' ? [fence.tool, fence.cls] : null, ['Read', 'outside_root']);

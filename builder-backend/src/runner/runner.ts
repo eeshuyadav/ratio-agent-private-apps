@@ -6,6 +6,7 @@ import { fakeQuery } from './fakeQuery.ts';
 import { HttpSessionStore } from './httpSessionStore.ts';
 import { tmpDirFor } from './childEnv.ts';
 import { buildOptions } from './options.ts';
+import { stepForTool, THINKING } from './steps.ts';
 import { type Frame, mcpToolId, NUDGE_PROMPT, RUNNER_PROTOCOL, UNCAPPED_TOOLS, type RunnerErrorCode, type RunResult, type TurnSpec, type Usage, ZERO_USAGE } from './protocol.ts';
 
 export type QueryFn = (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => AsyncIterable<SDKMessage>;
@@ -152,12 +153,14 @@ export async function runTurn(spec: TurnSpec, deps: RunDeps = {}): Promise<RunOu
         if (m.type === 'stream_event' && isRec(m.event)) {
           const ev = m.event;
           if (ev.type === 'content_block_delta' && isRec(ev.delta) && ev.delta.type === 'text_delta' && typeof ev.delta.text === 'string') emit({ t: 'delta', at: Date.now(), text: ev.delta.text });
+          else if (ev.type === 'message_start') emit({ t: 'step', at: Date.now(), ...THINKING });
         } else if (m.type === 'assistant' && isRec(m.message) && Array.isArray(m.message.content)) {
           if (m.error === 'rate_limit' || m.error === 'overloaded') busy = true;
           for (const b of m.message.content as unknown[]) {
             if (isRec(b) && b.type === 'tool_use' && typeof b.name === 'string') {
               toolCalls.push(b.name);
               emit({ t: 'tool', at: Date.now(), name: b.name, id: typeof b.id === 'string' ? b.id : '' });
+              emit({ t: 'step', at: Date.now(), ...stepForTool(b.name, b.input, spec.fence.workspace) });
               if (!UNCAPPED_TOOLS.includes(b.name) && ++capped > spec.maxToolCalls) halt('tool_cap');
             }
           }

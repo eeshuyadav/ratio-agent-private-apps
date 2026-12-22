@@ -1,3 +1,5 @@
+import type { StepKind } from './steps.ts';
+
 export const RUNNER_PROTOCOL = 1;
 
 export const MCP_SERVER_NAME = 'builder';
@@ -59,6 +61,7 @@ export type Frame =
   | { readonly t: 'delta'; readonly at: number; readonly text: string }
   | { readonly t: 'tool'; readonly at: number; readonly name: string; readonly id: string }
   | { readonly t: 'fence'; readonly at: number; readonly tool: string; readonly cls: DenyClass }
+  | { readonly t: 'step'; readonly at: number; readonly kind: StepKind; readonly label: string }
   | { readonly t: 'session'; readonly at: number; readonly phase: string; readonly detail?: string }
   | { readonly t: 'keepalive'; readonly at: number }
   | { readonly t: 'result'; readonly at: number; readonly result: RunResult }
