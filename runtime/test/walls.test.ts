@@ -30,20 +30,25 @@ before(async () => {
   await devInstall("evil-snoop", MID_C);
 });
 
-function session(mid: string): string {
-  if (!sessions.has(mid)) {
-    const h = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
-    const p = Buffer.from(JSON.stringify({ mid, exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url");
-    const sig = createHmac("sha256", secrets.session_key).update(`${h}.${p}`).digest("base64url");
-    sessions.set(mid, `${h}.${p}.${sig}`);
-  }
-  return sessions.get(mid)!;
+function appSession(app: string, mid: string, signAs = app): string {
+  const now = Math.floor(Date.now() / 1000);
+  const creds = secrets.apps[signAs] ?? { client_id: `dev-${signAs}`, client_secret: randomUUID() };
+  const h = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+  const p = Buffer.from(JSON.stringify({ iss: "ratio-app-store", aud: creds.client_id, dest: mid, sub: "user-1", iat: now, nbf: now, exp: now + 60, jti: randomUUID() })).toString("base64url");
+  const sig = createHmac("sha256", creds.client_secret).update(`${h}.${p}`).digest("base64url");
+  return `${h}.${p}.${sig}`;
+}
+
+function session(mid: string, app = "promobar"): string {
+  const key = `${app}|${mid}`;
+  if (!sessions.has(key)) sessions.set(key, appSession(app, mid));
+  return sessions.get(key)!;
 }
 
 async function admin(app: string, route: string, mid: string, body: unknown = {}, query = "") {
   const res = await fetch(`${GW}/${app}/api/${route}${query}`, {
     method: "POST",
-    headers: { authorization: `Bearer ${session(mid)}`, "content-type": "application/json" },
+    headers: { authorization: `Bearer ${session(mid, app)}`, "content-type": "application/json" },
     body: JSON.stringify(body),
   });
   return { status: res.status, body: (await res.json().catch(() => null)) as any, headers: res.headers };
@@ -216,6 +221,8 @@ test("rate limit: one merchant hammering an app gets 429 without blocking others
 test("gateway auth: sessions, route kinds and tickets", async () => {
   assert.equal((await fetch(`${GW}/promobar/api/getSettings`, { method: "POST" })).status, 401);
   const forged = session(MID_A).replace(/\.[^.]+$/, ".AAAA");
+  const crossApp = await fetch(`${GW}/promobar/api/getSettings`, { method: "POST", headers: { authorization: `Bearer ${appSession("promobar", MID_A, "evil-snoop")}` } });
+  assert.equal(crossApp.status, 401, "a session token minted for another app is refused");
   assert.equal((await fetch(`${GW}/promobar/api/getSettings`, { method: "POST", headers: { authorization: `Bearer ${forged}` } })).status, 401);
   assert.equal((await admin("promobar", "config", MID_A)).status, 404, "public route is not callable as admin");
   assert.equal((await fetch(`${GW}/promobar/public/saveSettings?mid=${MID_A}`)).status, 404, "admin route is not public");

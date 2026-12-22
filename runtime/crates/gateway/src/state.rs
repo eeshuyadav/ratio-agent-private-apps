@@ -21,6 +21,7 @@ pub struct Inner {
     pub platform_url: String,
     pub public_base: String,
     pub admin_redirect: String,
+    pub dev_sessions: bool,
 }
 
 pub type AppState = Arc<Inner>;
@@ -40,6 +41,7 @@ pub async fn build(apps_dir: &Path, secrets_path: &Path) -> anyhow::Result<AppSt
         platform_url: env("PLATFORM_URL", "http://127.0.0.1:4100").trim_end_matches('/').to_owned(),
         public_base: env("PUBLIC_BASE_URL", "http://127.0.0.1:4000").trim_end_matches('/').to_owned(),
         admin_redirect: env("ADMIN_REDIRECT_URL", ""),
+                dev_sessions: env("DEV_SESSION_TOKENS", "false") == "true",
         secrets,
     }))
 }

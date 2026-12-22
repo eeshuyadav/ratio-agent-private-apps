@@ -29,7 +29,7 @@ pub fn write(apps_dir: &Path, out: &Path) -> anyhow::Result<()> {
     let mut p_apps = BTreeMap::new();
     for m in registry.iter() {
         let client_secret = word(40);
-        g_apps.insert(m.slug.clone(), GatewayApp { client_secret: client_secret.clone() });
+        g_apps.insert(m.slug.clone(), GatewayApp { client_secret: client_secret.clone(), client_id: format!("dev-{}", m.slug) });
         p_apps.insert(
             m.slug.clone(),
             PlatformApp { client_id: format!("dev-{}", m.slug), client_secret },

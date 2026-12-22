@@ -21,7 +21,7 @@ DEV_INSTALL_ROUTE=1 PLATFORM_ADDR="127.0.0.1:${PLATFORM_PORT}" GATEWAY_INTERNAL_
   DB_QUOTA_OVERRIDES="${DB_QUOTA_OVERRIDES:-evil-loop=1000:100000}" \
   RATIO_API_BASE_URL="${RATIO_API_BASE_URL:-}" ./target/debug/platform-api > .local/logs/platform.log 2>&1 &
 echo $! > .local/platform.pid
-GATEWAY_ADDR="127.0.0.1:${GATEWAY_PORT}" PLATFORM_URL="http://127.0.0.1:${PLATFORM_PORT}" RUNNER_URL="http://127.0.0.1:${RUNNER_PORT}" \
+DEV_SESSION_TOKENS=true GATEWAY_ADDR="127.0.0.1:${GATEWAY_PORT}" PLATFORM_URL="http://127.0.0.1:${PLATFORM_PORT}" RUNNER_URL="http://127.0.0.1:${RUNNER_PORT}" \
   ./target/debug/gateway > .local/logs/gateway.log 2>&1 &
 echo $! > .local/gateway.pid
 PLATFORM_URL="http://127.0.0.1:${PLATFORM_PORT}" RUNNER_PORT="${RUNNER_PORT}" node shim/src/runner.ts > .local/logs/runner.log 2>&1 &

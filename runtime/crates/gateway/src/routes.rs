@@ -155,9 +155,17 @@ async fn admin_call(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .unwrap_or("");
-    let Some(claims) = session::verify(token, &state.secrets.session_key, now_secs()) else {
-        return err(StatusCode::UNAUTHORIZED, "unauthorized", "dashboard session required");
+    let app_creds = state.secrets.apps.get(&app);
+    let from_store = app_creds.and_then(|a| session::verify_app_store(token, &a.client_id, &a.client_secret, now_secs()));
+    let mid = match from_store {
+        Some((mid, _user)) => mid,
+        None if state.dev_sessions => match session::verify(token, &state.secrets.session_key, now_secs()) {
+            Some(c) => c.mid,
+            None => return err(StatusCode::UNAUTHORIZED, "unauthorized", "dashboard session required"),
+        },
+        None => return err(StatusCode::UNAUTHORIZED, "unauthorized", "dashboard session required"),
     };
+    let claims = session::Claims { mid, exp: 0 };
     match m.routes.get(&route) {
         Some(r) if r.auth == Auth::Admin => {}
         _ => return err(StatusCode::NOT_FOUND, "unknown_route", format!("{app} has no admin route {route}")),
@@ -291,8 +299,8 @@ async fn webhook(State(state): State<AppState>, Path(app): Path<String>, headers
         Ok(b) => b,
         Err(r) => return r,
     };
-    let topic = header_or_field(&headers, "x-ratio-topic", &payload, &["event_type", "eventType", "topic", "event"]).unwrap_or_default();
-    let mid = header_or_field(&headers, "x-ratio-merchant-id", &payload, &["merchant_id", "merchantId", "storeId"])
+    let topic = header_or_field(&headers, "x-gokwik-event-type", &payload, &["event_type", "eventType", "topic", "event"]).unwrap_or_default();
+    let mid = header_or_field(&headers, "x-merchant-id", &payload, &["merchant_id", "merchantId", "storeId"])
         .or_else(|| payload.get("data").and_then(|d| d.get("merchant_id")).and_then(Value::as_str).map(str::to_owned))
         .unwrap_or_default();
     if !valid_mid(&mid) {
@@ -302,7 +310,7 @@ async fn webhook(State(state): State<AppState>, Path(app): Path<String>, headers
         tracing::info!(%app, %topic, "webhook topic not subscribed, acknowledged");
         return (StatusCode::OK, Json(json!({ "ok": true, "ignored": true }))).into_response();
     };
-    let event_id = header_or_field(&headers, "x-ratio-event-id", &payload, &["event_id", "eventId"])
+    let event_id = header_or_field(&headers, "x-gokwik-event-id", &payload, &["event_id", "eventId"])
         .or_else(|| Some(format!("{topic}:{mid}:{}", &hex::encode(<Sha256 as sha2::Digest>::digest(&body))[..32])));
     if let Some(id) = &event_id {
         if !state.seen_events.first_seen(&format!("{app}|{id}"), SEEN_TTL).await {
