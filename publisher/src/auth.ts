@@ -71,6 +71,41 @@ export function bearerAuth(o: BearerAuthOptions): Auth {
   };
 }
 
+export interface SessionFile {
+  readonly baseUrl: string;
+  readonly accessToken: string;
+  readonly exp?: number;
+  readonly developerId?: string;
+  readonly agencyId?: string;
+}
+
+export class SessionFileAuthError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SessionFileAuthError';
+  }
+}
+
+export async function sessionFileAuth(path: string, now: () => number = () => Math.floor(Date.now() / 1000)): Promise<Auth & { baseUrl: string }> {
+  let s: SessionFile;
+  try {
+    s = JSON.parse(await readFile(path, 'utf8')) as SessionFile;
+  } catch {
+    throw new SessionFileAuthError(`no developer session at ${path}: run npm --prefix publisher run dev-login`);
+  }
+  if (!s.accessToken) throw new SessionFileAuthError('developer session file has no token: run dev-login again');
+  if (s.exp && s.exp <= now() + 30) throw new SessionFileAuthError('developer session expired: run npm --prefix publisher run dev-login');
+  const inner = bearerAuth({ token: s.accessToken, agencyId: s.agencyId });
+  return {
+    ...inner,
+    baseUrl: s.baseUrl,
+    onUnauthorized: async () => {
+      throw new SessionFileAuthError('the portal refused the saved developer session: run npm --prefix publisher run dev-login');
+    },
+    developerId: async () => s.developerId,
+  };
+}
+
 export interface DeveloperLogin {
   readonly email: string;
   readonly password: string;

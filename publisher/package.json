@@ -9,7 +9,8 @@
   "scripts": {
     "test": "node --test --test-concurrency=1 test/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "publish:dry": "node src/cli.ts --dry-run"
+    "publish:dry": "node src/cli.ts --dry-run",
+    "dev-login": "node scripts/dev-login.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
