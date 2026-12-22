@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { type Options, query as sdkQuery, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { fakeQuery } from './fakeQuery.ts';
 import { HttpSessionStore } from './httpSessionStore.ts';
+import { tmpDirFor } from './childEnv.ts';
 import { buildOptions } from './options.ts';
 import { type Frame, mcpToolId, NUDGE_PROMPT, RUNNER_PROTOCOL, UNCAPPED_TOOLS, type RunnerErrorCode, type RunResult, type TurnSpec, type Usage, ZERO_USAGE } from './protocol.ts';
 
@@ -113,9 +114,11 @@ export async function runTurn(spec: TurnSpec, deps: RunDeps = {}): Promise<RunOu
   emit({ t: 'start', at: Date.now(), turnId: spec.turnId, attempt: spec.attempt, sdkVersion: sdkVersion(), fake });
   const keepalive = setInterval(() => emit({ t: 'keepalive', at: Date.now() }), deps.keepaliveMs ?? 15_000);
   keepalive.unref();
-  try {
-    mkdirSync(spec.configDir, { recursive: true, mode: 0o700 });
-  } catch {}
+  for (const dir of [spec.configDir, tmpDirFor(spec)]) {
+    try {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+    } catch {}
+  }
   let loadFailed = false;
   const store = new HttpSessionStore(spec.session.url, spec.session.token, {
     turnAbort: abort.signal,

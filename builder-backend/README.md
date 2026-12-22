@@ -50,7 +50,7 @@ Built by `src/runner/options.ts`:
 | `maxTurns`, `maxBudgetUsd` | 60, remaining task budget | per-query ceilings inside the task budget |
 | `model` | `claude-sonnet-5-5` for intake and discovery, `claude-opus-5-5` otherwise | `BUILDER_MODEL_SMALL`, `BUILDER_MODEL_LARGE`, `BUILDER_MODEL_BY_PHASE` |
 | `includePartialMessages` | `true` | text deltas for the trace |
-| `env` | allow-list (`src/runner/childEnv.ts`) | only PATH, HOME, locale, CA vars, the proxy URL and token, a per-attempt `CLAUDE_CONFIG_DIR`, `DISABLE_AUTOUPDATER` and retry and telemetry switches |
+| `env` | allow-list (`src/runner/childEnv.ts`) | only PATH, HOME, locale, CA vars, the proxy URL and token, a per-attempt `CLAUDE_CONFIG_DIR`, `TMPDIR` inside the workspace, `DISABLE_AUTOUPDATER` and retry and telemetry switches |
 | `sessionStore`, `sessionId`/`resume`, `loadTimeoutMs` | HTTP store, 15 s | transcripts live in the backend |
 | `hooks.PreToolUse` | the fence | deny layer before the permission mode |
 
@@ -59,9 +59,18 @@ Built by `src/runner/options.ts`:
 - writes to `CLAUDE.md`, `.claude/`, `.builder/` (except `updates.json` and `message.json`) and the kit folder;
 - reads of `.env*`, keys, `.npmrc`, `.netrc`, the spec and config dirs, `/proc`, `/sys`, `~/.ssh`, `~/.aws`;
 - unknown tools and unknown arguments, other MCP servers, oversized MCP input;
-- risky Bash: network tools, env dumps, credential paths, `sudo`, `git push`, `npm publish`.
+- risky Bash (below).
 
-Every denial lands in the turn trace. The Bash checks are a textual tripwire: globs, variables and scripts the agent writes can evade them. The sandbox is the real boundary (one app per sandbox, no credentials inside), and the tokens it could steal are short-lived and bound to one turn attempt.
+**Bash fence.** The command is split into simple commands (quotes, `;`, `&&`, `||`, pipes, redirections) and each is judged:
+- writes must land inside the workspace and outside the protected files: redirection targets (`>`, `>>`, `2>`, `&>`), `tee`, `mkdir`, `touch`, `rm`, `truncate`, `chmod`, the destination of `cp`, `mv`, `install`, `ln` (and `-t`), `dd of=`, `sed -i` files. `/tmp` is outside, like any other path; absolute paths outside the workspace are denied even for reads, except `/usr/`, `/bin/` and `/dev/null`;
+- `..` path components, `~`, `cd` out of the workspace (or bare `cd`, `cd -`);
+- network tools (`curl`, `wget`, `nc`, `ssh`, `scp`, `rsync`, `openssl` and others), also behind `command`, `timeout`, `nohup` or an absolute path; `git clone/fetch/pull/push/remote/config`, `git -c`; `npx` of anything but local dev tools (`tsc`, `tsx`, `vitest`, `biome`, `eslint`, `prettier`, `vite`); `npm publish/config/login/token`;
+- env and session reads: `env`, `printenv`, `set`, `export -p`, `declare`, `compgen`, `/proc/*/environ`, `CLAUDE_CONFIG_DIR`, any `.claude` path, the spec and config dirs, `.env*`, `~/.ssh`, `~/.aws`;
+- constructs text matching cannot follow, denied outright: `$(...)`, backticks, any `$VAR` or `${...}` expansion, process substitution, every shell binary (`bash`, `sh`, `zsh` and others, so `bash -c` and `| sh` too), `eval`, `exec`, `source`, `.`, `xargs`, `find -exec`, `awk` with `system()` or pipes, inline code (`node -e/-p`, `python -c`, `perl -e`), `node` reading a script from stdin, `base64 -d`, `xxd -r`, unterminated quotes, and assignments to `PATH`, `TMPDIR`, `LD_*`, `NODE_OPTIONS`, `GIT_*`, `npm_config_*`.
+
+Allowed: `npm run check`, `npm test`, `npm run build`, `node <script>`, `node --test`, `npx tsc`, `git status`, `git diff`, `git log`, and ordinary file commands inside the workspace. The child env sets `TMPDIR` to `.builder/tmp` in the workspace (created by the runner, excluded from the frozen build), so tools that need temp space stay inside.
+
+Every denial lands in the turn trace. The fence is still a tripwire, not a boundary: a script the agent writes in the workspace and runs with `node` or `npm test` can do anything the sandbox user can. **The E2B sandbox per app remains the real boundary**: one app per sandbox, no credentials inside, and the tokens it could steal are short-lived and bound to one turn attempt.
 
 ## Limits and failures
 

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { SessionStore } from '@anthropic-ai/claude-agent-sdk';
-import { buildChildEnv } from '../src/runner/childEnv.ts';
+import path from 'node:path';
+import { buildChildEnv, tmpDirFor } from '../src/runner/childEnv.ts';
 import { buildOptions } from '../src/runner/options.ts';
 import { SKILL_NAMES, SKILL_TOOL_RULE } from '../src/runner/protocol.ts';
 import { runnerSpec } from './support/runnerSpec.ts';
@@ -60,3 +61,9 @@ test('a first turn starts a session with sessionId, a later turn resumes it', ()
   assert.equal(later.sessionStore, store);
 });
 
+test('the child env points TMPDIR inside the workspace, never at the parent temp dir', () => {
+  const spec = runnerSpec();
+  const env = buildChildEnv({ ...parentEnv, TMPDIR: '/tmp' }, spec);
+  assert.equal(env.TMPDIR, path.join(spec.fence.workspace, '.builder', 'tmp'));
+  assert.equal(env.TMPDIR, tmpDirFor(spec));
+});

@@ -1,6 +1,11 @@
+import path from 'node:path';
 import type { TurnSpec } from './protocol.ts';
 
-const PASS = ['PATH', 'HOME', 'USER', 'LANG', 'LC_ALL', 'TZ', 'TMPDIR', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE'] as const;
+const PASS = ['PATH', 'HOME', 'USER', 'LANG', 'LC_ALL', 'TZ', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE'] as const;
+
+export function tmpDirFor(spec: TurnSpec): string {
+  return path.join(spec.fence.workspace, '.builder', 'tmp');
+}
 
 export function buildChildEnv(parent: NodeJS.ProcessEnv, spec: TurnSpec): Record<string, string> {
   const env: Record<string, string> = {};
@@ -11,6 +16,7 @@ export function buildChildEnv(parent: NodeJS.ProcessEnv, spec: TurnSpec): Record
   env.ANTHROPIC_BASE_URL = spec.llm.baseUrl;
   env.ANTHROPIC_AUTH_TOKEN = spec.llm.token;
   env.CLAUDE_CONFIG_DIR = spec.configDir;
+  env.TMPDIR = tmpDirFor(spec);
   env.DISABLE_AUTOUPDATER = '1';
   env.CLAUDE_CODE_MAX_RETRIES = '2';
   env.API_TIMEOUT_MS = '60000';
