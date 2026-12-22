@@ -24,7 +24,9 @@
     "template:build:private": "node --env-file-if-exists=.env src/tools/build-private-template.ts",
     "runner:pack": "node builder-backend/src/tools/pack-runner.ts",
     "backend:test": "npm --prefix builder-backend test",
-    "backend:typecheck": "npm --prefix builder-backend run typecheck"
+    "backend:typecheck": "npm --prefix builder-backend run typecheck",
+    "builder:dev": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON web/scripts/builder-dev.mts",
+    "web:test": "npm --prefix web test"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1178.0",
