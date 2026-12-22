@@ -1,4 +1,4 @@
-import { PlatformError, createCtx } from "./ctx.ts";
+import { PlatformError, type Transport, createCtx, httpTransport } from "./ctx.ts";
 import type { Handler, InvokeEvent, InvokeReply, Json, Manifest } from "./types.ts";
 
 export class HttpError extends Error {
@@ -19,7 +19,8 @@ export function allowedHandlers(m: Manifest): Set<string> {
   ]);
 }
 
-export function createHandler(mod: Record<string, unknown>, manifest: Manifest, platformUrl: string) {
+export function createHandler(mod: Record<string, unknown>, manifest: Manifest, platform: string | Transport) {
+  const transport = typeof platform === "string" ? httpTransport(platform) : platform;
   const allowed = allowedHandlers(manifest);
   return async (event: InvokeEvent): Promise<InvokeReply> => {
     const started = Date.now();
@@ -29,7 +30,7 @@ export function createHandler(mod: Record<string, unknown>, manifest: Manifest, 
     if (!allowed.has(event.handler) || typeof fn !== "function") {
       return { status: 404, body: { error: "unknown_handler", message: event.handler } };
     }
-    const ctx = createCtx({ platformUrl, app: manifest.slug, mid: event.mid, requestId: event.rid, ticket: event.ticket });
+    const ctx = createCtx({ transport, app: manifest.slug, mid: event.mid, requestId: event.rid, ticket: event.ticket });
     try {
       const out = await (fn as Handler)(ctx, event.body, { name: event.name, query: event.query, kind: event.kind });
       console.log(JSON.stringify({ level: "info", msg: "handled", ...base, ms: Date.now() - started }));

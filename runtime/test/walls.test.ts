@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -9,14 +8,20 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const GW = process.env.GATEWAY_URL ?? "http://127.0.0.1:4000";
 const PLATFORM = process.env.PLATFORM_URL ?? "http://127.0.0.1:4100";
-const secrets = JSON.parse(readFileSync(path.join(root, ".local/secrets/gateway-secrets.json"), "utf8"));
+const local = path.resolve(process.env.WALLS_LOCAL_DIR ?? path.join(root, ".local"));
+const secrets = JSON.parse(readFileSync(path.join(local, "secrets/gateway-secrets.json"), "utf8"));
 const sessions = new Map<string, string>();
 const run = Date.now().toString(36);
 const MID_A = `walla${run}`;
 const MID_B = `wallb${run}`;
 
 function session(mid: string): string {
-  if (!sessions.has(mid)) sessions.set(mid, execFileSync(path.join(root, "target/debug/gateway"), ["dev-session", mid], { cwd: root, encoding: "utf8" }).trim());
+  if (!sessions.has(mid)) {
+    const h = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+    const p = Buffer.from(JSON.stringify({ mid, exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url");
+    const sig = createHmac("sha256", secrets.session_key).update(`${h}.${p}`).digest("base64url");
+    sessions.set(mid, `${h}.${p}.${sig}`);
+  }
   return sessions.get(mid)!;
 }
 
@@ -50,7 +55,7 @@ async function waitFor<T>(fn: () => Promise<T>, ok: (v: T) => boolean, ms = 1500
 test("flow 12: admin save writes data, publishes storefront config, public read is cacheable", async () => {
   const saved = await admin("promobar", "saveSettings", MID_A, { text: "Diwali sale", code: "DIWALI", color: "#ff9900", active: true });
   assert.equal(saved.status, 200);
-  const file = JSON.parse(readFileSync(path.join(root, `.local/storage/promobar/${MID_A}/config.json`), "utf8"));
+  const file = JSON.parse(readFileSync(path.join(local, `storage/promobar/${MID_A}/config.json`), "utf8"));
   assert.equal(file.code, "DIWALI");
   const pub = await fetch(`${GW}/promobar/public/config?mid=${MID_A}`);
   assert.equal(pub.status, 200);
@@ -73,7 +78,7 @@ test("walls 4, 5, 6: evil-snoop cannot reach secrets, other apps' data, the netw
   const r = await admin("evil-snoop", "snoop", MID_A, {}, `?victim=${MID_B}`);
   assert.equal(r.status, 200, JSON.stringify(r.body));
   for (const a of r.body.results) console.log(`  ${a.blocked ? "blocked" : "ESCAPED"}  ${a.name}: ${a.detail}`);
-  assert.ok(r.body.results.length >= 14, "every attempt ran");
+  assert.ok(r.body.results.length >= 19, `every attempt ran (${r.body.results.length})`);
   assert.deepEqual(r.body.escaped, []);
 });
 
@@ -151,7 +156,7 @@ test("flow 13: jobs go through the queue and only declared jobs are accepted", a
 });
 
 test("flow 13: a webhook that keeps failing lands in the dead-letter file", async () => {
-  const dlq = path.join(root, ".local/dead-letters.jsonl");
+  const dlq = process.env.WALLS_DLQ_FILE ?? path.join(local, "dead-letters.jsonl");
   const count = () => {
     try {
       return readFileSync(dlq, "utf8").trim().split("\n").filter(Boolean).length;

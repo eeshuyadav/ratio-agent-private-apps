@@ -1,0 +1,102 @@
+name: ratio-stack
+
+x-runtime: &runtime
+  image: ratio-runtime:local
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+
+services:
+  mysql:
+    image: mysql:9.7.0
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${RUNTIME_DB_ROOT_PASSWORD:?run scripts/stack-up.sh}
+    volumes:
+      - mysql_data:/var/lib/mysql
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 --protocol=tcp -uroot -p$$MYSQL_ROOT_PASSWORD"]
+      interval: 3s
+      timeout: 3s
+      retries: 60
+
+  provision:
+    <<: *runtime
+    restart: "no"
+    command: ["platform-api", "provision"]
+    environment:
+      ADMIN_DB_URL: mysql://root:${RUNTIME_DB_ROOT_PASSWORD}@mysql:3306/mysql
+      PLATFORM_SECRETS: /secrets/platform-secrets.json
+      DB_HOST: mysql
+      DB_PORT: "3306"
+    volumes:
+      - ${STACK_DIR}/secrets/platform-secrets.json:/secrets/platform-secrets.json:ro
+    networks: [data]
+    depends_on:
+      mysql: { condition: service_healthy }
+
+  platform:
+    <<: *runtime
+    command: ["platform-api"]
+    environment:
+      PLATFORM_ADDR: 0.0.0.0:4100
+      PLATFORM_SECRETS: /secrets/platform-secrets.json
+      DB_HOST: mysql
+      DB_PORT: "3306"
+      STORAGE_DIR: /data/storage
+      GATEWAY_INTERNAL_URL: http://gateway:4000
+      RATIO_API_BASE_URL: ${RATIO_API_BASE_URL:-}
+    volumes:
+      - ${STACK_DIR}/secrets/platform-secrets.json:/secrets/platform-secrets.json:ro
+      - ${STACK_DIR}/storage:/data/storage
+    ports: ["127.0.0.1:${PLATFORM_PORT:-4101}:4100"]
+    networks: [data, apps, edge]
+    depends_on:
+      provision: { condition: service_completed_successfully }
+
+  gateway:
+    <<: *runtime
+    command: ["gateway"]
+    environment:
+      GATEWAY_ADDR: 0.0.0.0:4000
+      GATEWAY_SECRETS: /secrets/gateway-secrets.json
+      PLATFORM_URL: http://platform:4100
+      RUNNER_URL: http://runner:4200
+      DLQ_FILE: /data/dlq/dead-letters.jsonl
+    volumes:
+      - ${STACK_DIR}/secrets/gateway-secrets.json:/secrets/gateway-secrets.json:ro
+      - ${STACK_DIR}/dlq:/data/dlq
+    networks: [apps, edge]
+    depends_on: [platform]
+
+  runner:
+    <<: *runtime
+    command: ["node", "shim/src/runner.ts"]
+    environment:
+      RUNNER_HOST: 0.0.0.0
+      RUNNER_PORT: "4200"
+      PLATFORM_URL: http://platform:4100
+    networks: [apps]
+    security_opt:
+      - seccomp=unconfined
+      - apparmor=unconfined
+      - systempaths=unconfined
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${STACK_DIR}/storage:/data/storage:ro
+    ports: ["${HTTP_BIND:-127.0.0.1}:${HTTP_PORT:-8080}:80"]
+    networks: [edge]
+    depends_on: [gateway]
+
+networks:
+  data: { internal: true }
+  apps: { internal: true }
+  edge: {}
+
+volumes:
+  mysql_data:

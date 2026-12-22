@@ -10,8 +10,22 @@ export class PlatformError extends Error {
   }
 }
 
+export type Transport = (path: string, ticket: string, body: unknown) => Promise<{ status: number; text: string }>;
+
+export function httpTransport(platformUrl: string): Transport {
+  return async (path, ticket, body) => {
+    const res = await fetch(`${platformUrl}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-ratio-ticket": ticket },
+      body: JSON.stringify(body ?? {}),
+      signal: AbortSignal.timeout(9000),
+    });
+    return { status: res.status, text: await res.text() };
+  };
+}
+
 export interface CtxOptions {
-  platformUrl: string;
+  transport: Transport;
   app: string;
   mid: string;
   requestId: string;
@@ -26,20 +40,15 @@ function logger(app: string, mid: string, rid: string): Logger {
 
 export function createCtx(o: CtxOptions): Ctx {
   const call = async <T>(path: string, body: unknown): Promise<T> => {
-    const res = await fetch(`${o.platformUrl}${path}`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-ratio-ticket": o.ticket },
-      body: JSON.stringify(body ?? {}),
-      signal: AbortSignal.timeout(9000),
-    });
-    const text = await res.text();
+    const res = await o.transport(path, o.ticket, body);
+    const text = res.text;
     let parsed: any = null;
     try {
       parsed = text ? JSON.parse(text) : null;
     } catch {
       parsed = { error: "bad_response", message: text.slice(0, 200) };
     }
-    if (!res.ok) throw new PlatformError(res.status, parsed?.error ?? "error", parsed?.message ?? `platform returned ${res.status}`);
+    if (res.status < 200 || res.status >= 300) throw new PlatformError(res.status, parsed?.error ?? "error", parsed?.message ?? `platform returned ${res.status}`);
     return parsed as T;
   };
 

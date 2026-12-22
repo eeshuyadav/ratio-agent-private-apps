@@ -10,7 +10,7 @@ plus a manifest. It runs on its own, holds no secrets, and reaches the platform 
 | Platform API | Rust (axum, sqlx) | `crates/platform-api` | The only part with secrets. Verifies tickets, then `ctx.db` (app's own MySQL user, merchant_id added), storefront config, jobs, allowlisted fetch, Ratio API with the merchant's token, OAuth exchange and refresh |
 | Ticket and manifest | Rust | `crates/common` | Ed25519 tickets (gateway signs, Platform API only verifies), manifest validation |
 | Shim and `ctx` | TypeScript | `shim/src` | Runs inside each Lambda: builds `ctx` from the ticket, calls only handlers the manifest declares, hides internal errors |
-| Local Lambda runner | TypeScript | `shim/src/runner.ts` | One Node process per app with its memory cap and timeout. On macOS each runs under `sandbox-exec`: no network except the Platform API, no reading secret files |
+| Local Lambda runner | TypeScript | `shim/src/runner.ts` | One Node process per app with its memory cap and timeout. Each runs sandboxed with no network at all (`sandbox-exec` on macOS, bubblewrap on Linux); its Platform API calls go over the IPC pipe and the runner forwards only `/v1/*`. The runner refuses to start without a sandbox unless `RUNNER_SANDBOX=off` |
 | Test apps | TypeScript | `apps/` | `promobar` (the real example), `evil-loop` (endless loop, memory leak, crash), `evil-snoop` (tries every escape) |
 | Publish checks and bundle | TypeScript | `scripts/bundle.ts` | esbuild bundle per app, handler and import checks (no fs, net, child_process...), size limit |
 | AWS stack | TypeScript (CDK) | `infra/` | Function per app with alias `live`, canary with alarm rollback, code signing, VPC with no NAT, app security group that only reaches the Platform API, log-only role, cron schedules, storefront bucket. Synth only, not deployed |
@@ -33,6 +33,22 @@ curl -X POST localhost:4000/promobar/api/saveSettings -H "authorization: Bearer 
   -H 'content-type: application/json' -d '{"text":"10% off","code":"SAVE10","color":"#ff0000","active":true}'
 curl "localhost:4000/promobar/public/config?mid=<mid>"
 ```
+
+## Linux stack (Docker)
+
+The same layout planned for a single instance: MySQL, Platform API, gateway, runner and nginx.
+
+```bash
+./scripts/stack-up.sh        # builds ratio-runtime:local, writes secrets to .local/stack/secrets, provisions, starts
+GATEWAY_URL=http://127.0.0.1:8080 PLATFORM_URL=http://127.0.0.1:4101 \
+  WALLS_LOCAL_DIR=.local/stack WALLS_DLQ_FILE=.local/stack/dlq/dead-letters.jsonl npm run walls
+./scripts/stack-down.sh      # add -v to drop the database volume
+```
+
+- nginx is the only public entry: it proxies to the gateway and serves `/cdn/<app>/<mid>/config.json` from the storage folder with `max-age=60`.
+- Networks: `data` (MySQL, provision, Platform API) and `apps` (Platform API, gateway, runner) are internal. The runner has no route to MySQL and no secrets mounted; gateway and Platform API each mount only their own secrets file.
+- All runtime containers are read-only and run as the `node` user.
+- The runner container needs `seccomp=unconfined`, `apparmor=unconfined` and `systempaths=unconfined` so bubblewrap can create namespaces and mount `/proc`. On a real instance, running the runner directly under systemd with bubblewrap avoids loosening the container.
 
 ## App contract
 
