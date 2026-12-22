@@ -243,7 +243,7 @@ test("flow 13: signed webhook runs async, bad signature is rejected, duplicates 
   assert.equal(first.status, 200);
   const again = await fetch(`${GW}/promobar/webhook`, { method: "POST", headers: ok.headers, body: ok.raw });
   assert.equal(((await again.json()) as any).duplicate, true);
-  const after = await waitFor(() => admin("promobar", "stats", MID_A).then((r) => r.body), (b) => b.total === before.total + 1);
+  const after = await waitFor(() => admin("promobar", "stats", MID_A).then((r) => r.body), (b) => b.total === before.total + 1 && b.withCode === before.withCode + 1);
   assert.equal(after.total, before.total + 1);
   assert.equal(after.withCode, before.withCode + 1);
   await sleep(1000);
