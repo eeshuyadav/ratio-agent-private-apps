@@ -1,10 +1,13 @@
 mod crypto;
 mod db;
 mod devsecrets;
+mod dynamo;
 mod error;
 mod fetch;
+mod keys;
 mod policy;
 mod provision;
+mod ratelimit;
 mod ratio;
 mod routes;
 mod state;
@@ -30,8 +33,7 @@ async fn main() -> anyhow::Result<()> {
         return devsecrets::write(&apps_dir, &out);
     }
     if args.get(1).map(String::as_str) == Some("provision") {
-        let admin_url = std::env::var("ADMIN_DB_URL").map_err(|_| anyhow::anyhow!("ADMIN_DB_URL is not set"))?;
-        return provision::run(&apps_dir, &secrets_path, &admin_url).await;
+        return provision::run(&apps_dir).await;
     }
 
     let state = <state::AppState as state::Load>::load(&apps_dir, &secrets_path).await?;

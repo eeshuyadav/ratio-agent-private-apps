@@ -1,22 +1,24 @@
 {
   "slug": "evil-snoop",
   "name": "Evil Snoop",
-  "tables": [
-    "loot"
-  ],
-  "routes": {
-    "snoop": {
-      "auth": "admin"
-    },
-    "write": {
-      "auth": "admin"
-    },
-    "read": {
-      "auth": "admin"
-    },
-    "publicProbe": {
-      "auth": "public"
+  "data": {
+    "entities": {
+      "Loot": { "pk": "LOOT#{id}", "sk": "META" },
+      "Counter": { "pk": "COUNTER", "sk": "{name}" },
+      "Claim": { "pk": "CLAIM#{id}", "sk": "META", "ttlDays": 1 },
+      "Blob": { "pk": "BLOB#{id}", "sk": "META", "ttlDays": 1 }
     }
+  },
+  "routes": {
+    "snoop": { "auth": "admin" },
+    "write": { "auth": "admin" },
+    "read": { "auth": "admin" },
+    "big": { "auth": "admin" },
+    "burst": { "auth": "admin" },
+    "count": { "auth": "admin" },
+    "claim": { "auth": "admin" },
+    "bump": { "auth": "admin" },
+    "publicProbe": { "auth": "public" }
   },
   "fetch": [
     "localhost"

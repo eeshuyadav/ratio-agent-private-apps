@@ -1,4 +1,4 @@
-import type { Ctx, Doc, FetchResult, Json, Logger, Table } from "./types.ts";
+import type { Ctx, Entity, FetchResult, Item, Json, Logger, Stored } from "./types.ts";
 
 export class PlatformError extends Error {
   readonly status: number;
@@ -52,15 +52,17 @@ export function createCtx(o: CtxOptions): Ctx {
     return parsed as T;
   };
 
-  const table = (name: string): Table => ({
-    get: async (id) => (await call<{ item: Doc | null }>(`/v1/db/${name}/get`, { id })).item,
-    put: (data, id) => call(`/v1/db/${name}/put`, { id: id ?? null, data }),
-    list: (options) => call(`/v1/db/${name}/list`, options ?? {}),
-    delete: (id) => call(`/v1/db/${name}/delete`, { id }),
+  const entity = (name: string): Entity => ({
+    get: async (keys) => (await call<{ item: Stored<Item> | null }>(`/v1/db/${name}/get`, { keys: keys ?? {} })).item,
+    put: (item, options) => call(`/v1/db/${name}/put`, { item, if: options ?? null }),
+    putIf: (item, condition) => call(`/v1/db/${name}/put`, { item, if: condition }),
+    query: (options) => call(`/v1/db/${name}/query`, options ?? {}),
+    delete: (keys) => call(`/v1/db/${name}/delete`, { keys: keys ?? {} }),
+    increment: (keys, field, by = 1) => call(`/v1/db/${name}/increment`, { keys, field, by }),
   });
 
-  const db = new Proxy({} as Record<string, Table>, {
-    get: (_t, prop) => (typeof prop === "string" ? table(encodeURIComponent(prop)) : undefined),
+  const db = new Proxy({} as Record<string, Entity>, {
+    get: (_t, prop) => (typeof prop === "string" ? entity(encodeURIComponent(prop)) : undefined),
   });
 
   return {

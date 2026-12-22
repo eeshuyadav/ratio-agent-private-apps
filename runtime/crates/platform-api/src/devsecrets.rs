@@ -32,11 +32,9 @@ pub fn write(apps_dir: &Path, out: &Path) -> anyhow::Result<()> {
         g_apps.insert(m.slug.clone(), GatewayApp { client_secret: client_secret.clone() });
         p_apps.insert(
             m.slug.clone(),
-            PlatformApp { client_id: format!("dev-{}", m.slug), client_secret, db_password: word(24) },
+            PlatformApp { client_id: format!("dev-{}", m.slug), client_secret },
         );
     }
-    let db_host = std::env::var("DB_HOST").unwrap_or_else(|_| "127.0.0.1".into());
-    let db_port = std::env::var("DB_PORT").unwrap_or_else(|_| "3306".into());
     write_private(
         &out.join("gateway-secrets.json"),
         &GatewaySecrets { ticket_signing_seed: seed, session_key: word(40), internal_key: internal_key.clone(), apps: g_apps },
@@ -47,7 +45,6 @@ pub fn write(apps_dir: &Path, out: &Path) -> anyhow::Result<()> {
             ticket_public_key: public,
             internal_key,
             token_key: STANDARD.encode(rand::thread_rng().r#gen::<[u8; 32]>()),
-            platform_db_url: format!("mysql://ratio_platform:{}@{db_host}:{db_port}/ratio_platform", word(24)),
             apps: p_apps,
         },
     )?;

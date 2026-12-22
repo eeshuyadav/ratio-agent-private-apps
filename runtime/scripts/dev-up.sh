@@ -3,34 +3,31 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p .local/logs .local/secrets
 chmod 700 .local/secrets
-export DB_HOST=127.0.0.1 DB_PORT=3310 APPS_DIR=apps
-if [ ! -f .local/secrets/db-root-password ]; then
-  (umask 077; LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32 > .local/secrets/db-root-password)
-fi
-export RUNTIME_DB_ROOT_PASSWORD="$(cat .local/secrets/db-root-password)"
+GATEWAY_PORT="${GATEWAY_PORT:-4000}" PLATFORM_PORT="${PLATFORM_PORT:-4100}" RUNNER_PORT="${RUNNER_PORT:-4200}"
+export DYNAMODB_PORT="${DYNAMODB_PORT:-8010}" APPS_DIR=apps
+export DYNAMODB_ENDPOINT="http://127.0.0.1:${DYNAMODB_PORT}" AWS_REGION="${AWS_REGION:-us-east-1}"
 cargo build --quiet
 [ -f .local/secrets/platform-secrets.json ] || ./target/debug/platform-api dev-secrets .local/secrets
-docker compose up -d --wait mysql
-for i in $(seq 1 30); do
-  ADMIN_DB_URL="mysql://root:${RUNTIME_DB_ROOT_PASSWORD}@127.0.0.1:3310/mysql" ./target/debug/platform-api provision && break
-  [ "$i" = 30 ] && exit 1
-  sleep 2
-done
+docker compose up -d dynamodb
+./target/debug/platform-api provision
 
 stop() { [ -f ".local/$1.pid" ] && kill "$(cat ".local/$1.pid")" 2>/dev/null || true; }
 for s in platform gateway runner; do stop "$s"; done
 sleep 1
 
-DEV_INSTALL_ROUTE=1 PLATFORM_ADDR=127.0.0.1:4100 GATEWAY_INTERNAL_URL=http://127.0.0.1:4000 STORAGE_DIR=.local/storage \
+DEV_INSTALL_ROUTE=1 PLATFORM_ADDR="127.0.0.1:${PLATFORM_PORT}" GATEWAY_INTERNAL_URL="http://127.0.0.1:${GATEWAY_PORT}" STORAGE_DIR=.local/storage \
+  DB_READ_RPS="${DB_READ_RPS:-50}" DB_WRITE_RPS="${DB_WRITE_RPS:-25}" \
+  DB_QUOTA_ITEMS="${DB_QUOTA_ITEMS:-1000000}" DB_QUOTA_BYTES="${DB_QUOTA_BYTES:-1073741824}" \
+  DB_QUOTA_OVERRIDES="${DB_QUOTA_OVERRIDES:-evil-loop=1000:100000}" \
   RATIO_API_BASE_URL="${RATIO_API_BASE_URL:-}" ./target/debug/platform-api > .local/logs/platform.log 2>&1 &
 echo $! > .local/platform.pid
-GATEWAY_ADDR=127.0.0.1:4000 PLATFORM_URL=http://127.0.0.1:4100 RUNNER_URL=http://127.0.0.1:4200 \
+GATEWAY_ADDR="127.0.0.1:${GATEWAY_PORT}" PLATFORM_URL="http://127.0.0.1:${PLATFORM_PORT}" RUNNER_URL="http://127.0.0.1:${RUNNER_PORT}" \
   ./target/debug/gateway > .local/logs/gateway.log 2>&1 &
 echo $! > .local/gateway.pid
-PLATFORM_URL=http://127.0.0.1:4100 RUNNER_PORT=4200 node shim/src/runner.ts > .local/logs/runner.log 2>&1 &
+PLATFORM_URL="http://127.0.0.1:${PLATFORM_PORT}" RUNNER_PORT="${RUNNER_PORT}" node shim/src/runner.ts > .local/logs/runner.log 2>&1 &
 echo $! > .local/runner.pid
 
-for url in http://127.0.0.1:4100/healthz http://127.0.0.1:4000/healthz; do
+for url in "http://127.0.0.1:${PLATFORM_PORT}/healthz" "http://127.0.0.1:${GATEWAY_PORT}/healthz"; do
   for _ in $(seq 1 30); do curl -sf "$url" >/dev/null && break; sleep 0.5; done
 done
-echo "gateway :4000, platform api :4100, runner :4200. Logs in .local/logs"
+echo "gateway :${GATEWAY_PORT}, platform api :${PLATFORM_PORT}, runner :${RUNNER_PORT}, dynamodb local :${DYNAMODB_PORT}. Logs in .local/logs"

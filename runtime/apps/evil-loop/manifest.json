@@ -1,9 +1,14 @@
 {
   "slug": "evil-loop",
   "name": "Evil Loop",
-  "tables": [
-    "notes"
-  ],
+  "data": {
+    "entities": {
+      "Note": {
+        "pk": "NOTE#{id}",
+        "sk": "META"
+      }
+    }
+  },
   "routes": {
     "spin": {
       "auth": "admin"
@@ -15,6 +20,12 @@
       "auth": "admin"
     },
     "hello": {
+      "auth": "admin"
+    },
+    "fill": {
+      "auth": "admin"
+    },
+    "clear": {
       "auth": "admin"
     }
   },

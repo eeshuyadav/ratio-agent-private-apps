@@ -7,7 +7,7 @@ plus a manifest. It runs on its own, holds no secrets, and reaches the platform 
 | Part | Language | Path | Job |
 |---|---|---|---|
 | Gateway | Rust (axum) | `crates/gateway` | Session and webhook HMAC checks, rate limit and concurrency cap per app, mints tickets, invokes the app, retries async work, dead-letter file |
-| Platform API | Rust (axum, sqlx) | `crates/platform-api` | The only part with secrets. Verifies tickets, then `ctx.db` (app's own MySQL user, merchant_id added), storefront config, jobs, allowlisted fetch, Ratio API with the merchant's token, OAuth exchange and refresh |
+| Platform API | Rust (axum, aws-sdk-dynamodb) | `crates/platform-api` | The only part with secrets. Verifies tickets, then `ctx.db` (the app's own DynamoDB table, merchant prefix added to every key), storefront config, jobs, allowlisted fetch, Ratio API with the merchant's token, OAuth exchange and refresh |
 | Ticket and manifest | Rust | `crates/common` | Ed25519 tickets (gateway signs, Platform API only verifies), manifest validation |
 | Shim and `ctx` | TypeScript | `shim/src` | Runs inside each Lambda: builds `ctx` from the ticket, calls only handlers the manifest declares, hides internal errors |
 | Local Lambda runner | TypeScript | `shim/src/runner.ts` | One Node process per app with its memory cap and timeout. Each runs sandboxed with no network at all (`sandbox-exec` on macOS, bubblewrap on Linux); its Platform API calls go over the IPC pipe and the runner forwards only `/v1/*`. The runner refuses to start without a sandbox unless `RUNNER_SANDBOX=off` |
@@ -19,7 +19,7 @@ plus a manifest. It runs on its own, holds no secrets, and reaches the platform 
 
 ```bash
 npm install
-./scripts/dev-up.sh          # MySQL in Docker, secrets, provisioning, gateway :4000, platform :4100, runner :4200
+./scripts/dev-up.sh          # DynamoDB Local in Docker (:8010), secrets, tables, gateway :4000, platform :4100, runner :4200
 npm run walls                # proves the walls and flows against the running stack
 npm test && cargo test       # unit tests
 npm run synth                # bundles apps and synthesizes the CDK template into cdk.out
@@ -36,7 +36,7 @@ curl "localhost:4000/promobar/public/config?mid=<mid>"
 
 ## Linux stack (Docker)
 
-The same layout planned for a single instance: MySQL, Platform API, gateway, runner and nginx.
+The same layout planned for a single instance: DynamoDB Local, Platform API, gateway, runner and nginx.
 
 ```bash
 ./scripts/stack-up.sh        # builds ratio-runtime:local, writes secrets to .local/stack/secrets, provisions, starts
@@ -46,25 +46,62 @@ GATEWAY_URL=http://127.0.0.1:8080 PLATFORM_URL=http://127.0.0.1:4101 \
 ```
 
 - nginx is the only public entry: it proxies to the gateway and serves `/cdn/<app>/<mid>/config.json` from the storage folder with `max-age=60`.
-- Networks: `data` (MySQL, provision, Platform API) and `apps` (Platform API, gateway, runner) are internal. The runner has no route to MySQL and no secrets mounted; gateway and Platform API each mount only their own secrets file.
+- Networks: `data` (DynamoDB Local, provision, Platform API) and `apps` (Platform API, gateway, runner) are internal. The runner has no route to the database and no secrets mounted; gateway and Platform API each mount only their own secrets file.
 - All runtime containers are read-only and run as the `node` user.
 - The runner container needs `seccomp=unconfined`, `apparmor=unconfined` and `systempaths=unconfined` so bubblewrap can create namespaces and mount `/proc`. On a real instance, running the runner directly under systemd with bubblewrap avoids loosening the container.
 
 ## App contract
 
-`apps/<slug>/manifest.json` declares tables, routes (`admin` or `public`), webhook topics, jobs, cron,
+`apps/<slug>/manifest.json` declares data entities, routes (`admin` or `public`), webhook topics, jobs, cron,
 fetch hosts and limits. `apps/<slug>/app.ts` exports one function per handler:
 
 ```ts
 export async function saveSettings(ctx: Ctx, body: unknown) {
-  await ctx.db.promo_settings.put(clean(body), "main");
+  await ctx.db.Settings.put({ ...clean(body), v: 1 });
   await ctx.storefront.publishConfig(body);
   return { ok: true };
 }
 ```
 
-Tables are documents keyed by `(merchant_id, id)`; the Platform API adds `merchant_id`, so an app cannot
-read another merchant's rows.
+## Data layer
+
+One DynamoDB table per app, `pa-<slug>`, reached only through the Platform API. The manifest declares entities:
+
+```json
+"data": { "entities": {
+  "Settings": { "pk": "SETTINGS", "sk": "MAIN" },
+  "Rule": { "pk": "RULE#{ruleId}", "sk": "META", "gsi1pk": "RULES", "gsi1sk": "{createdAt}" },
+  "Seen": { "pk": "EVT#{eventId}", "sk": "SEEN", "ttlDays": 7 }
+} }
+```
+
+| Item attribute | Written by the Platform API |
+|---|---|
+| `PK` | `M#<mid>#` + rendered `pk` (mid from the ticket, never from the app) |
+| `SK` | rendered `sk` |
+| `GSI1PK`, `GSI1SK` | `M#<mid>#` + rendered `gsi1pk`, rendered `gsi1sk` |
+| `type` | entity name; reads, queries, deletes and increments only match their own entity |
+| `v` | the item's shape version (default 1), returned to the app so it can upgrade on read |
+| `ttl` | now + `ttlDays`, epoch seconds |
+| `data` | the app's fields |
+
+Key values are strings or integers of 1 to 128 letters, digits or `_-.:@+=`, so a value cannot forge a `#` prefix.
+
+`ctx.db.<Entity>`: `get(keys)`, `put(item, { ifNotExists } | { ifVersion })`, `putIf(item, condition)`,
+`query({ keys, index: "GSI1", skPrefix | skBetween, limit <= 100, after, desc })`, `delete(keys)` and
+`increment(keys, field, by)`. There is no scan. `upgrade(item, steps)` and `latestVersion(steps)` from the shim run
+shape upgrades.
+
+| Limit | Default | Setting |
+|---|---|---|
+| Item size | 64 KB | fixed, 413 `item_too_large` |
+| Reads, writes per app | 50 and 25 a second (token bucket) | `DB_READ_RPS`, `DB_WRITE_RPS`, 429 `rate_limited` |
+| Storage per app | 1,000,000 items, 1 GiB | `DB_QUOTA_ITEMS`, `DB_QUOTA_BYTES`, `DB_QUOTA_OVERRIDES=app=items:bytes,...`, 507 `quota_exceeded` |
+| Table caps | on demand, 50 read and 25 write units, table and GSI1 | provisioning and CDK |
+
+Usage counters and OAuth tokens (sealed with the token key, as before) live in `pa-platform`. Tables have
+point-in-time recovery (not available in DynamoDB Local), deletion protection and TTL on `ttl`.
+`DYNAMODB_ENDPOINT` points the Platform API at DynamoDB Local.
 
 ## Gateway routes
 

@@ -63,7 +63,7 @@ test("ctx sends only the ticket header to the platform", async () => {
   }) as typeof fetch;
   try {
     const ctx = createCtx({ transport: httpTransport("http://platform"), app: "demo", mid: "m1", requestId: "r1", ticket: "tkt" });
-    await ctx.db.t.get("x");
+    await ctx.db.T.get({ id: "x" });
     await ctx.fetch("https://example.com", { headers: { a: "b" } });
     for (const c of calls) {
       assert.deepEqual(Object.keys(c.headers).sort(), ["content-type", "x-ratio-ticket"]);

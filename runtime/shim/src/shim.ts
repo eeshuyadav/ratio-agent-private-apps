@@ -1,4 +1,5 @@
 import { PlatformError, type Transport, createCtx, httpTransport } from "./ctx.ts";
+export { latestVersion, type Upgrade, upgrade, validateData } from "./data.ts";
 import type { Handler, InvokeEvent, InvokeReply, Json, Manifest } from "./types.ts";
 
 export class HttpError extends Error {

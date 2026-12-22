@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { envReads } from "./env-check.ts";
+import { validateData } from "../shim/src/data.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const appsDir = path.join(root, "apps");
@@ -20,6 +21,8 @@ const slugs = only.length ? only : readdirSync(appsDir).filter((d) => existsSync
 function checkManifest(m: any, slug: string): string[] {
   const errors: string[] = [];
   if (m.slug !== slug) errors.push(`manifest slug ${m.slug} does not match folder ${slug}`);
+  if (m.tables !== undefined) errors.push("tables is replaced by data.entities");
+  errors.push(...validateData(m.data));
   const exports = new Set<string>();
   const src = readFileSync(path.join(appsDir, slug, "app.ts"), "utf8");
   for (const match of src.matchAll(/export\s+(?:async\s+)?function\s+([A-Za-z0-9]+)/g)) exports.add(match[1]);

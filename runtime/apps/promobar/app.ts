@@ -1,14 +1,22 @@
-import { HttpError } from "../../shim/src/shim.ts";
-import type { Ctx } from "../../shim/src/types.ts";
+import { HttpError, latestVersion, upgrade, type Upgrade } from "../../shim/src/shim.ts";
+import type { Ctx, Json, Stored } from "../../shim/src/types.ts";
 
 interface Settings {
-  [key: string]: string | boolean;
+  [key: string]: string | boolean | number | undefined;
   text: string;
   code: string;
   color: string;
   active: boolean;
 }
 
+interface OrderStats {
+  [key: string]: string | number | undefined;
+  name: "orders";
+  withCode: number;
+  total: number;
+}
+
+const SETTINGS_SHAPES: Upgrade[] = [];
 const DEFAULTS: Settings = { text: "Free shipping on orders above 999", code: "", color: "#111827", active: false };
 
 function clean(body: any): Settings {
@@ -22,38 +30,55 @@ function clean(body: any): Settings {
   return { text, code, color, active: body.active === true };
 }
 
+async function readSettings(ctx: Ctx): Promise<Settings> {
+  const item = await ctx.db.Settings.get({});
+  if (!item) return DEFAULTS;
+  const { v: _v, ...settings } = upgrade<Settings>(item, SETTINGS_SHAPES);
+  return settings as Settings;
+}
+
+async function writeSettings(ctx: Ctx, settings: Settings) {
+  await ctx.db.Settings.put({ ...settings, v: latestVersion(SETTINGS_SHAPES) });
+}
+
 export async function saveSettings(ctx: Ctx, body: unknown) {
   const settings = clean(body);
-  await ctx.db.promo_settings.put(settings, "main");
-  await ctx.storefront.publishConfig(settings);
+  await writeSettings(ctx, settings);
+  await ctx.storefront.publishConfig({ ...settings } as Json);
   ctx.log.info("settings saved", { active: settings.active });
   return { ok: true, settings };
 }
 
 export async function getSettings(ctx: Ctx) {
-  return (await ctx.db.promo_settings.get("main")) ?? DEFAULTS;
+  return readSettings(ctx);
 }
 
 export async function config(ctx: Ctx) {
-  const s = (await ctx.db.promo_settings.get("main")) ?? DEFAULTS;
+  const s = await readSettings(ctx);
   return s.active ? s : { active: false };
 }
 
 export async function stats(ctx: Ctx) {
-  return (await ctx.db.promo_stats.get("orders")) ?? { withCode: 0, total: 0 };
+  const s = (await ctx.db.Stats.get({ name: "orders" })) as Stored<OrderStats> | null;
+  return { withCode: s?.withCode ?? 0, total: s?.total ?? 0 };
 }
 
 export async function onOrderCreated(ctx: Ctx, order: any) {
-  const settings = (await ctx.db.promo_settings.get("main")) ?? DEFAULTS;
+  const eventId = String(order?.id ?? order?.event_id ?? "");
+  if (/^[A-Za-z0-9_.:@+=-]{1,128}$/.test(eventId)) {
+    const first = await ctx.db.SeenEvent.putIf({ eventId, seenAt: new Date().toISOString(), v: 1 }, { ifNotExists: true });
+    if (!first.ok) return { counted: false, duplicate: true };
+  }
+  const settings = await readSettings(ctx);
   const codes: string[] = (order?.discount_codes ?? order?.data?.discount_codes ?? []).map((d: any) => String(d?.code ?? d).toUpperCase());
-  const current = ((await ctx.db.promo_stats.get("orders")) as { withCode: number; total: number } | null) ?? { withCode: 0, total: 0 };
   const used = Boolean(settings.code) && codes.includes(String(settings.code));
-  await ctx.db.promo_stats.put({ withCode: current.withCode + (used ? 1 : 0), total: current.total + 1 }, "orders");
+  await ctx.db.Stats.increment({ name: "orders" }, "total", 1);
+  if (used) await ctx.db.Stats.increment({ name: "orders" }, "withCode", 1);
   return { counted: true, used };
 }
 
 export async function onInstall(ctx: Ctx) {
-  await ctx.db.promo_settings.put(DEFAULTS, "main");
+  await writeSettings(ctx, DEFAULTS);
   await ctx.storefront.publishConfig({ active: false });
   return { ok: true };
 }

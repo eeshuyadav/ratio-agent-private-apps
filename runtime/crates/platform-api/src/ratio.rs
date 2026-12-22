@@ -6,8 +6,12 @@ use axum::{Json, Router};
 use base64::Engine;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::Row;
+use std::collections::HashMap;
 
+use aws_sdk_dynamodb::types::{AttributeValue, ReturnValue};
+use ratio_common::manifest::PLATFORM_TABLE;
+
+use crate::dynamo::{api_error, is_conditional};
 use crate::error::{ApiError, ApiResult};
 use crate::policy::{self, Capability};
 use crate::routes::{Caller, Internal};
@@ -58,22 +62,38 @@ async fn token_call(state: &Inner, app: &str, body: Value) -> ApiResult<TokenRes
     Ok(parsed)
 }
 
-async fn store_tokens(state: &Inner, app: &str, mid: &str, t: &TokenResponse) -> ApiResult<()> {
+fn token_key(app: &str, mid: &str) -> HashMap<String, AttributeValue> {
+    HashMap::from([("PK".to_owned(), AttributeValue::S(format!("APP#{app}"))), ("SK".to_owned(), AttributeValue::S(format!("M#{mid}")))])
+}
+
+fn attr_s(item: &HashMap<String, AttributeValue>, k: &str) -> ApiResult<String> {
+    item.get(k).and_then(|a| a.as_s().ok()).cloned().ok_or_else(|| ApiError::Internal(anyhow::anyhow!("token row has no {k}")))
+}
+
+fn attr_n(item: &HashMap<String, AttributeValue>, k: &str) -> i64 {
+    item.get(k).and_then(|a| a.as_n().ok()).and_then(|n| n.parse().ok()).unwrap_or(0)
+}
+
+fn token_item(state: &Inner, app: &str, mid: &str, t: &TokenResponse) -> ApiResult<HashMap<String, AttributeValue>> {
     let aad = format!("{app}|{mid}");
-    let access = state.cipher.seal(t.access_token.as_deref().unwrap_or(""), &aad)?;
-    let refresh = state.cipher.seal(t.refresh_token.as_deref().unwrap_or(""), &aad)?;
-    let expires = now() + t.expires_in.unwrap_or(3600) - 60;
-    sqlx::query(
-        "INSERT INTO oauth_tokens (app, merchant_id, access_token, refresh_token, expires_at) VALUES (?, ?, ?, ?, ?) \
-         ON DUPLICATE KEY UPDATE access_token = VALUES(access_token), refresh_token = VALUES(refresh_token), expires_at = VALUES(expires_at)",
-    )
-    .bind(app)
-    .bind(mid)
-    .bind(access)
-    .bind(refresh)
-    .bind(expires)
-    .execute(&state.platform_db)
-    .await?;
+    let mut item = token_key(app, mid);
+    item.insert("type".into(), AttributeValue::S("OAUTH".into()));
+    item.insert("access_token".into(), AttributeValue::S(state.cipher.seal(t.access_token.as_deref().unwrap_or(""), &aad)?));
+    item.insert("refresh_token".into(), AttributeValue::S(state.cipher.seal(t.refresh_token.as_deref().unwrap_or(""), &aad)?));
+    item.insert("expires_at".into(), AttributeValue::N((now() + t.expires_in.unwrap_or(3600) - 60).to_string()));
+    item.insert("updated_at".into(), AttributeValue::N(now().to_string()));
+    Ok(item)
+}
+
+async fn store_tokens(state: &Inner, app: &str, mid: &str, t: &TokenResponse) -> ApiResult<()> {
+    state
+        .dynamo
+        .put_item()
+        .table_name(PLATFORM_TABLE)
+        .set_item(Some(token_item(state, app, mid, t)?))
+        .send()
+        .await
+        .map_err(api_error)?;
     Ok(())
 }
 
@@ -107,49 +127,95 @@ pub async fn exchange(State(state): State<AppState>, _: Internal, Json(b): Json<
 
 pub async fn installs(State(state): State<AppState>, _: Internal, Path(app): Path<String>) -> ApiResult<Json<Value>> {
     state.manifest(&app)?;
-    let rows = sqlx::query("SELECT merchant_id FROM oauth_tokens WHERE app = ? ORDER BY merchant_id")
-        .bind(&app)
-        .fetch_all(&state.platform_db)
-        .await?;
-    let mids: Vec<String> = rows.iter().filter_map(|r| r.try_get("merchant_id").ok()).collect();
+    let mut mids = Vec::new();
+    let mut start = None;
+    loop {
+        let out = state
+            .dynamo
+            .query()
+            .table_name(PLATFORM_TABLE)
+            .key_condition_expression("PK = :pk AND begins_with(SK, :m)")
+            .expression_attribute_values(":pk", AttributeValue::S(format!("APP#{app}")))
+            .expression_attribute_values(":m", AttributeValue::S("M#".into()))
+            .projection_expression("SK")
+            .set_exclusive_start_key(start)
+            .send()
+            .await
+            .map_err(api_error)?;
+        mids.extend(out.items().iter().filter_map(|i| i.get("SK")?.as_s().ok()?.strip_prefix("M#").map(str::to_owned)));
+        start = out.last_evaluated_key().cloned();
+        if start.is_none() {
+            break;
+        }
+    }
+    mids.sort();
     Ok(Json(json!({ "mids": mids })))
+}
+
+async fn read_tokens(state: &Inner, app: &str, mid: &str) -> ApiResult<Option<HashMap<String, AttributeValue>>> {
+    let out = state
+        .dynamo
+        .get_item()
+        .table_name(PLATFORM_TABLE)
+        .set_key(Some(token_key(app, mid)))
+        .consistent_read(true)
+        .send()
+        .await
+        .map_err(api_error)?;
+    Ok(out.item().cloned())
 }
 
 async fn access_token(state: &Inner, app: &str, mid: &str) -> ApiResult<String> {
     let aad = format!("{app}|{mid}");
-    let row = sqlx::query("SELECT access_token, expires_at FROM oauth_tokens WHERE app = ? AND merchant_id = ?")
-        .bind(app)
-        .bind(mid)
-        .fetch_optional(&state.platform_db)
-        .await?
-        .ok_or_else(|| ApiError::Forbidden(format!("{app} is not installed for this merchant")))?;
-    let expires: i64 = row.try_get("expires_at")?;
-    if expires > now() {
-        return Ok(state.cipher.open(&row.try_get::<String, _>("access_token")?, &aad)?);
+    let row = read_tokens(state, app, mid).await?.ok_or_else(|| ApiError::Forbidden(format!("{app} is not installed for this merchant")))?;
+    if attr_n(&row, "expires_at") > now() {
+        return Ok(state.cipher.open(&attr_s(&row, "access_token")?, &aad)?);
     }
-    let mut tx = state.platform_db.begin().await?;
-    let row = sqlx::query("SELECT access_token, refresh_token, expires_at FROM oauth_tokens WHERE app = ? AND merchant_id = ? FOR UPDATE")
-        .bind(app)
-        .bind(mid)
-        .fetch_one(&mut *tx)
-        .await?;
-    if row.try_get::<i64, _>("expires_at")? > now() {
-        tx.commit().await?;
-        return Ok(state.cipher.open(&row.try_get::<String, _>("access_token")?, &aad)?);
+    let lease = now() + 15;
+    let claimed = state
+        .dynamo
+        .update_item()
+        .table_name(PLATFORM_TABLE)
+        .set_key(Some(token_key(app, mid)))
+        .update_expression("SET #l = :lease")
+        .condition_expression("attribute_exists(PK) AND (attribute_not_exists(#l) OR #l < :now)")
+        .expression_attribute_names("#l", "lease")
+        .expression_attribute_values(":lease", AttributeValue::N(lease.to_string()))
+        .expression_attribute_values(":now", AttributeValue::N(now().to_string()))
+        .return_values(ReturnValue::AllNew)
+        .send()
+        .await;
+    let row = match claimed {
+        Ok(out) => out.attributes().cloned().unwrap_or_default(),
+        Err(e) if is_conditional(&e) => {
+            for _ in 0..20 {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                if let Some(r) = read_tokens(state, app, mid).await? {
+                    if attr_n(&r, "expires_at") > now() {
+                        return Ok(state.cipher.open(&attr_s(&r, "access_token")?, &aad)?);
+                    }
+                }
+            }
+            return Err(ApiError::Unavailable("token refresh in progress".into()));
+        }
+        Err(e) => return Err(api_error(e)),
+    };
+    if attr_n(&row, "expires_at") > now() {
+        return Ok(state.cipher.open(&attr_s(&row, "access_token")?, &aad)?);
     }
-    let refresh = state.cipher.open(&row.try_get::<String, _>("refresh_token")?, &aad)?;
+    let refresh = state.cipher.open(&attr_s(&row, "refresh_token")?, &aad)?;
     let t = token_call(state, app, json!({ "grant_type": "refresh_token", "refresh_token": refresh })).await?;
-    let access = state.cipher.seal(t.access_token.as_deref().unwrap_or(""), &aad)?;
-    let refresh = state.cipher.seal(t.refresh_token.as_deref().unwrap_or(""), &aad)?;
-    sqlx::query("UPDATE oauth_tokens SET access_token = ?, refresh_token = ?, expires_at = ? WHERE app = ? AND merchant_id = ?")
-        .bind(access)
-        .bind(refresh)
-        .bind(now() + t.expires_in.unwrap_or(3600) - 60)
-        .bind(app)
-        .bind(mid)
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
+    state
+        .dynamo
+        .put_item()
+        .table_name(PLATFORM_TABLE)
+        .set_item(Some(token_item(state, app, mid, &t)?))
+        .condition_expression("#l = :lease")
+        .expression_attribute_names("#l", "lease")
+        .expression_attribute_values(":lease", AttributeValue::N(lease.to_string()))
+        .send()
+        .await
+        .map_err(api_error)?;
     tracing::info!(%app, %mid, "token refreshed");
     Ok(t.access_token.unwrap_or_default())
 }
@@ -215,11 +281,7 @@ pub async fn installed(State(state): State<AppState>, _: Internal, Path((app, mi
     if !ratio_common::manifest::valid_mid(&mid) {
         return Ok(Json(json!({ "installed": false })));
     }
-    let row = sqlx::query("SELECT 1 AS one FROM oauth_tokens WHERE app = ? AND merchant_id = ? LIMIT 1")
-        .bind(&app)
-        .bind(&mid)
-        .fetch_optional(&state.platform_db)
-        .await?;
+    let row = read_tokens(&state, &app, &mid).await?;
     Ok(Json(json!({ "installed": row.is_some() })))
 }
 

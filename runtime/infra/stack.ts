@@ -3,6 +3,7 @@ import path from "node:path";
 import * as cdk from "aws-cdk-lib";
 import * as cloudwatch from "aws-cdk-lib/aws-cloudwatch";
 import * as codedeploy from "aws-cdk-lib/aws-codedeploy";
+import * as dynamodb from "aws-cdk-lib/aws-dynamodb";
 import * as ec2 from "aws-cdk-lib/aws-ec2";
 import * as iam from "aws-cdk-lib/aws-iam";
 import * as lambda from "aws-cdk-lib/aws-lambda";
@@ -200,8 +201,49 @@ export class AppsStack extends cdk.Stack {
       new cdk.CfnOutput(this, `${id}Alias`, { value: alias.functionArn });
     }
 
+    const dataTable = (id: string, tableName: string, gsi1: boolean) =>
+      new dynamodb.TableV2(this, id, {
+        tableName,
+        partitionKey: { name: "PK", type: dynamodb.AttributeType.STRING },
+        sortKey: { name: "SK", type: dynamodb.AttributeType.STRING },
+        billing: dynamodb.Billing.onDemand({ maxReadRequestUnits: 50, maxWriteRequestUnits: 25 }),
+        globalSecondaryIndexes: gsi1
+          ? [
+              {
+                indexName: "GSI1",
+                partitionKey: { name: "GSI1PK", type: dynamodb.AttributeType.STRING },
+                sortKey: { name: "GSI1SK", type: dynamodb.AttributeType.STRING },
+                maxReadRequestUnits: 50,
+                maxWriteRequestUnits: 25,
+              },
+            ]
+          : [],
+        pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
+        deletionProtection: true,
+        timeToLiveAttribute: "ttl",
+        removalPolicy: cdk.RemovalPolicy.RETAIN,
+      });
+    const platformTable = dataTable("PlatformTable", "pa-platform", false);
+    for (const m of loadManifests(props.runtimeDir)) {
+      const id = m.slug.replace(/(^|-)([a-z])/g, (_x, _d, c: string) => c.toUpperCase());
+      const table = dataTable(`${id}Table`, `pa-${m.slug}`, true);
+      new cdk.CfnOutput(this, `${id}TableName`, { value: table.tableName });
+    }
+    const tableArn = (suffix: string) => `arn:${this.partition}:dynamodb:${this.region}:${this.account}:table/pa-${suffix}`;
+    const platformData = new iam.ManagedPolicy(this, "PlatformDataPolicy", {
+      description: "Attach to the Platform API's pod role: item access to pa-* DynamoDB tables only, no Scan",
+      statements: [
+        new iam.PolicyStatement({
+          actions: ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:Query", "dynamodb:DescribeTable"],
+          resources: [tableArn("*"), tableArn("*/index/*")],
+        }),
+      ],
+    });
+
     new cdk.CfnOutput(this, "GatewayInvokePolicyArn", { value: gatewayInvoke.managedPolicyArn });
     new cdk.CfnOutput(this, "PlatformStoragePolicyArn", { value: platformStorage.managedPolicyArn });
+    new cdk.CfnOutput(this, "PlatformDataPolicyArn", { value: platformData.managedPolicyArn });
+    new cdk.CfnOutput(this, "PlatformTableName", { value: platformTable.tableName });
     new cdk.CfnOutput(this, "SigningProfileName", { value: signingProfile.signingProfileName });
     new cdk.CfnOutput(this, "StorefrontBucket", { value: storefront.bucketName });
     new cdk.CfnOutput(this, "CronQueueUrl", { value: cronQueue.queueUrl });

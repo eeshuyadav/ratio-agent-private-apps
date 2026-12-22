@@ -1,40 +1,30 @@
 name: ratio-stack
 
 x-runtime: &runtime
-  image: ratio-runtime:local
+  image: ${RUNTIME_IMAGE:-ratio-runtime:local}
   restart: unless-stopped
   read_only: true
   tmpfs: [/tmp]
 
 services:
-  mysql:
-    image: mysql:9.7.0
+  dynamodb:
+    image: amazon/dynamodb-local:latest
     restart: unless-stopped
-    environment:
-      MYSQL_ROOT_PASSWORD: ${RUNTIME_DB_ROOT_PASSWORD:?run scripts/stack-up.sh}
+    command: ["-jar", "DynamoDBLocal.jar", "-sharedDb", "-dbPath", "/home/dynamodblocal/data"]
+    user: root
     volumes:
-      - mysql_data:/var/lib/mysql
+      - dynamodb_data:/home/dynamodblocal/data
     networks: [data]
-    healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 --protocol=tcp -uroot -p$$MYSQL_ROOT_PASSWORD"]
-      interval: 3s
-      timeout: 3s
-      retries: 60
 
   provision:
     <<: *runtime
     restart: "no"
     command: ["platform-api", "provision"]
     environment:
-      ADMIN_DB_URL: mysql://root:${RUNTIME_DB_ROOT_PASSWORD}@mysql:3306/mysql
-      PLATFORM_SECRETS: /secrets/platform-secrets.json
-      DB_HOST: mysql
-      DB_PORT: "3306"
-    volumes:
-      - ${STACK_DIR}/secrets/platform-secrets.json:/secrets/platform-secrets.json:ro
+      DYNAMODB_ENDPOINT: http://dynamodb:8000
+      AWS_REGION: us-east-1
     networks: [data]
-    depends_on:
-      mysql: { condition: service_healthy }
+    depends_on: [dynamodb]
 
   platform:
     <<: *runtime
@@ -42,8 +32,13 @@ services:
     environment:
       PLATFORM_ADDR: 0.0.0.0:4100
       PLATFORM_SECRETS: /secrets/platform-secrets.json
-      DB_HOST: mysql
-      DB_PORT: "3306"
+      DYNAMODB_ENDPOINT: http://dynamodb:8000
+      AWS_REGION: us-east-1
+      DB_READ_RPS: ${DB_READ_RPS:-50}
+      DB_WRITE_RPS: ${DB_WRITE_RPS:-25}
+      DB_QUOTA_ITEMS: ${DB_QUOTA_ITEMS:-1000000}
+      DB_QUOTA_BYTES: ${DB_QUOTA_BYTES:-1073741824}
+      DB_QUOTA_OVERRIDES: ${DB_QUOTA_OVERRIDES:-evil-loop=1000:100000}
       STORAGE_DIR: /data/storage
       GATEWAY_INTERNAL_URL: http://gateway:4000
       RATIO_API_BASE_URL: ${RATIO_API_BASE_URL:-}
@@ -100,4 +95,4 @@ networks:
   edge: {}
 
 volumes:
-  mysql_data:
+  dynamodb_data:

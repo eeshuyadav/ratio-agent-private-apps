@@ -54,7 +54,7 @@ impl FromRequestParts<AppState> for Internal {
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
-        .route("/v1/db/{table}/{op}", post(db_op))
+        .route("/v1/db/{entity}/{op}", post(db_op))
         .route("/v1/storefront/config", post(publish_config))
         .route("/v1/queue/enqueue", post(enqueue))
         .route("/v1/fetch", post(fetch::handle))
@@ -69,24 +69,14 @@ pub fn router(state: AppState) -> Router {
 async fn db_op(
     State(state): State<AppState>,
     Caller(t): Caller,
-    Path((table, op)): Path<(String, String)>,
+    Path((entity, op)): Path<(String, String)>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
     policy::require(&t, policy::db_capability(&op))?;
-    let manifest = state.manifest(&t.app)?;
-    if !manifest.tables.iter().any(|x| x == &table) {
-        tracing::warn!(app = %t.app, mid = %t.mid, %table, "table not in manifest");
-        return Err(ApiError::Forbidden(format!("table {table} is not declared by {}", t.app)));
-    }
-    let pool = state.app_pool(&t.app).await?;
-    let out = match op.as_str() {
-        "get" => db::get(&pool, &table, &t.mid, &body).await?,
-        "put" => db::put(&pool, &table, &t.mid, &body).await?,
-        "list" => db::list(&pool, &table, &t.mid, &body).await?,
-        "delete" => db::delete(&pool, &table, &t.mid, &body).await?,
-        _ => return Err(ApiError::NotFound(format!("unknown operation {op}"))),
-    };
-    tracing::info!(app = %t.app, mid = %t.mid, rid = %t.rid, %table, %op, "db");
+    let out = db::handle(&state, &t, &entity, &op, body).await.inspect_err(|e| {
+        tracing::warn!(app = %t.app, mid = %t.mid, rid = %t.rid, %entity, %op, error = %e, "db refused");
+    })?;
+    tracing::info!(app = %t.app, mid = %t.mid, rid = %t.rid, %entity, %op, "db");
     Ok(Json(out))
 }
 

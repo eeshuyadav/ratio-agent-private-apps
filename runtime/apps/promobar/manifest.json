@@ -1,10 +1,23 @@
 {
   "slug": "promobar",
   "name": "Promo Bar",
-  "tables": [
-    "promo_settings",
-    "promo_stats"
-  ],
+  "data": {
+    "entities": {
+      "Settings": {
+        "pk": "SETTINGS",
+        "sk": "MAIN"
+      },
+      "Stats": {
+        "pk": "STATS",
+        "sk": "{name}"
+      },
+      "SeenEvent": {
+        "pk": "EVT#{eventId}",
+        "sk": "SEEN",
+        "ttlDays": 7
+      }
+    }
+  },
   "routes": {
     "saveSettings": {
       "auth": "admin"

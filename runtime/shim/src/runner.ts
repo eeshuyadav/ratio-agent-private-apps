@@ -165,6 +165,8 @@ function log(data: Record<string, unknown>) {
 }
 
 async function invoke(app: string, event: InvokeEvent, timeoutMs: number): Promise<{ code: number; reply?: InvokeReply }> {
+  const live = workers.get(app);
+  if (live && (live.proc.killed || live.proc.exitCode !== null || !live.proc.connected)) workers.delete(app);
   const w = workers.get(app) ?? spawnWorker(app);
   const readyOrTimeout = await Promise.race([w.ready.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 10_000))]);
   if (!readyOrTimeout) {
@@ -180,7 +182,12 @@ async function invoke(app: string, event: InvokeEvent, timeoutMs: number): Promi
       w.proc.kill("SIGKILL");
     }, timeoutMs);
     w.pending.set(id, { resolve, timer });
-    w.proc.send({ id, event });
+    w.proc.send({ id, event }, (err) => {
+      if (!err) return;
+      clearTimeout(timer);
+      w.pending.delete(id);
+      resolve({ code: 502 });
+    });
   });
 }
 

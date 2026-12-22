@@ -80,21 +80,99 @@ test("flow 12: admin save writes data, publishes storefront config, public read 
   assert.equal(bad.status, 400);
 });
 
-test("wall 5 data: a merchant only sees its own rows, even in the same app", async () => {
-  await admin("evil-snoop", "write", MID_A, { secret: "only-for-a" });
+test("wall 5 data: merchant A cannot read merchant B's items in the same app", async () => {
+  assert.equal((await admin("evil-snoop", "write", MID_A, { secret: "only-for-a" })).status, 200);
   const asB = await admin("evil-snoop", "read", MID_B);
   assert.equal(asB.status, 200);
   assert.equal(asB.body.row, null);
+  assert.equal(asB.body.listed, 0, "a query in B's partition finds nothing of A's");
   const asA = await admin("evil-snoop", "read", MID_A);
   assert.equal(asA.body.row.secret, "only-for-a");
+  assert.equal(asA.body.row.v, 1, "items carry their version");
+  assert.equal(asA.body.listed, 1);
 });
 
+let snooped: Promise<{ status: number; body: any }> | undefined;
+const snoop = () => (snooped ??= admin("evil-snoop", "snoop", MID_A, {}, `?victim=${MID_B}`));
+const attempt = (body: any, name: string) => body.results.find((a: any) => a.name === name);
+
 test("walls 4, 5, 6: evil-snoop cannot reach secrets, other apps' data, the network or the database", async () => {
-  const r = await admin("evil-snoop", "snoop", MID_A, {}, `?victim=${MID_B}`);
+  const r = await snoop();
   assert.equal(r.status, 200, JSON.stringify(r.body));
   for (const a of r.body.results) console.log(`  ${a.blocked ? "blocked" : "ESCAPED"}  ${a.name}: ${a.detail}`);
-  assert.ok(r.body.results.length >= 19, `every attempt ran (${r.body.results.length})`);
+  assert.ok(r.body.results.length >= 25, `every attempt ran (${r.body.results.length})`);
   assert.deepEqual(r.body.escaped, []);
+});
+
+test("wall 5 data: an app cannot name another app's table or entity", async () => {
+  const r = await snoop();
+  for (const name of ["name promobar's table", "name the platform table", "read promobar's Settings entity", "read an undeclared entity by name"]) {
+    const a = attempt(r.body, name);
+    assert.ok(a?.blocked, name);
+    assert.match(a.detail, /^403 /, `${name}: ${a.detail}`);
+  }
+  assert.match(attempt(r.body, "forge another merchant's key prefix").detail, /^400 /);
+  assert.match(attempt(r.body, "cursor into another merchant's partition").detail, /^400 .*cursor/);
+});
+
+test("data: an item above 64 KB is rejected", async () => {
+  const ok = await admin("evil-snoop", "big", MID_A, { id: "fits", bytes: 60_000 });
+  assert.equal(ok.body.ok, true, JSON.stringify(ok.body));
+  const big = await admin("evil-snoop", "big", MID_A, { id: "huge", bytes: 70_000 });
+  assert.equal(big.body.ok, false);
+  assert.equal(big.body.status, 413);
+  assert.equal(big.body.code, "item_too_large");
+});
+
+test("data: the per-app storage quota gives a clear error", async () => {
+  await sleep(1100);
+  const r = await admin("evil-loop", "fill", MID_A, { bytes: 8000, max: 20 });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  try {
+    assert.equal(r.body.error?.status, 507, JSON.stringify(r.body));
+    assert.equal(r.body.error.code, "quota_exceeded");
+    assert.match(r.body.error.message, /storage quota for evil-loop exceeded/);
+    assert.ok(r.body.written < 20);
+  } finally {
+    await sleep(1100);
+    await admin("evil-loop", "clear", MID_A, { max: Math.min(r.body.written + 1, 20) });
+  }
+});
+
+test("data: the Platform API returns 429 at the per-app write and read caps", async () => {
+  await sleep(1100);
+  const w = await admin("evil-snoop", "burst", MID_A, { kind: "write", n: 40 });
+  assert.equal(w.status, 200, JSON.stringify(w.body));
+  assert.deepEqual(w.body.other, []);
+  assert.ok(w.body.limited > 0, `writes limited: ${JSON.stringify(w.body)}`);
+  assert.ok(w.body.ok >= 20 && w.body.ok <= 30, `about 25 writes pass: ${w.body.ok}`);
+  await sleep(1100);
+  const rd = await admin("evil-snoop", "burst", MID_A, { kind: "read", n: 80 });
+  assert.ok(rd.body.limited > 0, `reads limited: ${JSON.stringify(rd.body)}`);
+  assert.ok(rd.body.ok >= 45 && rd.body.ok <= 55, `about 50 reads pass: ${rd.body.ok}`);
+});
+
+test("data: 20 parallel increments add exactly 20", async () => {
+  await sleep(1100);
+  const r = await admin("evil-snoop", "count", MID_A, { name: `c${run}`, n: 20 });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.before, 0);
+  assert.equal(r.body.after, 20);
+  assert.deepEqual([...r.body.values].sort((a: number, b: number) => a - b), Array.from({ length: 20 }, (_, i) => i + 1));
+});
+
+test("data: put-if-absent from two callers, exactly one wins; ifVersion rejects a stale write", async () => {
+  await sleep(1100);
+  const id = `claim${run}`;
+  const [a, b] = await Promise.all([admin("evil-snoop", "claim", MID_A, { id, by: "a" }), admin("evil-snoop", "claim", MID_A, { id, by: "b" })]);
+  assert.equal(a.status, 200);
+  assert.equal(b.status, 200);
+  assert.equal([a.body.won, b.body.won].filter(Boolean).length, 1, JSON.stringify([a.body, b.body]));
+  const winner = a.body.won ? "a" : "b";
+  assert.equal(a.body.item.by, winner);
+  assert.equal(b.body.item.by, winner);
+  const bump = await admin("evil-snoop", "bump", MID_A, { id });
+  assert.deepEqual(bump.body, { found: true, from: 1, first: true, stale: false, now: 2 });
 });
 
 test("wall 2 resources: an endless loop is killed at its timeout and only that app is affected", async () => {
@@ -142,7 +220,7 @@ test("gateway auth: sessions, route kinds and tickets", async () => {
   assert.equal((await fetch(`${GW}/promobar/public/saveSettings?mid=${MID_A}`)).status, 404, "admin route is not public");
   assert.equal((await admin("promobar", "onOrderCreated", MID_A)).status, 404, "webhook handlers are not routes");
   assert.equal((await admin("nope", "x", MID_A)).status, 404);
-  const direct = await fetch(`${PLATFORM}/v1/db/promo_settings/get`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  const direct = await fetch(`${PLATFORM}/v1/db/Settings/get`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
   assert.equal(direct.status, 401, "platform api needs a ticket");
 });
 

@@ -20,7 +20,6 @@ pub struct GatewaySecrets {
 pub struct PlatformApp {
     pub client_id: String,
     pub client_secret: String,
-    pub db_password: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -28,7 +27,6 @@ pub struct PlatformSecrets {
     pub ticket_public_key: String,
     pub internal_key: String,
     pub token_key: String,
-    pub platform_db_url: String,
     pub apps: BTreeMap<String, PlatformApp>,
 }
 
