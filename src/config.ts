@@ -48,6 +48,7 @@ export const paths = {
   db: join(cfg.dataDir, 'control-plane.sqlite'),
   bundles: join(cfg.dataDir, 'bundles'),
   starter: join(cfg.dataDir, 'starter.tgz'),
+  privateStarter: join(cfg.dataDir, 'private-starter.tgz'),
 };
 
 mkdirSync(paths.bundles, { recursive: true });

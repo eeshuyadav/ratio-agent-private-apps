@@ -9,6 +9,14 @@ export class HttpError extends Error {
   }
 }
 
+export function clientStatus(err: unknown): number | null {
+  if (!(err instanceof Error)) return null;
+  const named = err instanceof HttpError || err.name === "HttpError" || err.constructor?.name === "HttpError";
+  const status = (err as { status?: unknown }).status;
+  if (!named || typeof status !== "number" || !Number.isInteger(status) || status < 400 || status > 499) return null;
+  return status;
+}
+
 export function allowedHandlers(m: Manifest): Set<string> {
   return new Set([
     ...Object.keys(m.routes ?? {}),
@@ -36,9 +44,8 @@ export function createHandler(mod: Record<string, unknown>, manifest: Manifest, 
       console.log(JSON.stringify({ level: "info", msg: "handled", ...base, ms: Date.now() - started }));
       return { status: 200, body: (out ?? null) as Json };
     } catch (err) {
-      if (err instanceof HttpError && err.status >= 400 && err.status < 500) {
-        return { status: err.status, body: { error: "app_error", message: err.message } };
-      }
+      const status = clientStatus(err);
+      if (status) return { status, body: { error: "app_error", message: (err as Error).message } };
       const e = err as Error;
       console.log(JSON.stringify({ level: "error", msg: "handler failed", ...base, error: e?.message, stack: e?.stack?.split("\n").slice(0, 5) }));
       if (err instanceof PlatformError && err.status === 429) return { status: 429, body: { error: "rate_limited" } };

@@ -14,6 +14,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
+use axum::http::{HeaderValue, Method};
+use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::limit::RequestBodyLimitLayer;
 
 use crate::invoke::InvokeError;
@@ -31,13 +33,41 @@ fn rid() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
+pub fn dashboard_origins(raw: &str) -> Vec<HeaderValue> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|o| o.starts_with("https://") || o.starts_with("http://localhost") || o.starts_with("http://127.0.0.1"))
+        .filter(|o| !o.contains('*') && !o.ends_with('/'))
+        .filter_map(|o| HeaderValue::from_str(o).ok())
+        .collect()
+}
+
+fn admin_cors(origins: Vec<HeaderValue>) -> CorsLayer {
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::list(origins))
+        .allow_methods([Method::POST])
+        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE])
+        .max_age(Duration::from_secs(600))
+}
+
+fn public_cors() -> CorsLayer {
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::any())
+        .allow_methods([Method::GET, Method::POST])
+        .allow_headers([header::CONTENT_TYPE])
+        .max_age(Duration::from_secs(600))
+}
+
 pub fn router(state: AppState) -> Router {
+    let origins = dashboard_origins(&crate::env("DASHBOARD_ORIGINS", ""));
+    let admin = Router::new().route("/{app}/api/{route}", post(admin_call)).layer(admin_cors(origins));
+    let public = Router::new().route("/{app}/public/{route}", get(public_call).post(public_call)).layer(public_cors());
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/internal/jobs", post(internal_job))
         .route("/internal/cron", post(internal_cron))
-        .route("/{app}/api/{route}", post(admin_call))
-        .route("/{app}/public/{route}", get(public_call).post(public_call))
+        .merge(admin)
+        .merge(public)
         .route("/{app}/webhook", post(webhook))
         .route("/{app}/oauth/callback", get(oauth_callback))
         .layer(RequestBodyLimitLayer::new(512 * 1024))
@@ -350,7 +380,14 @@ async fn internal_cron(State(state): State<AppState>, headers: HeaderMap, Json(b
 
 #[cfg(test)]
 mod tests {
-    use super::hmac_ok;
+    use super::{dashboard_origins, hmac_ok};
+
+    #[test]
+    fn dashboard_origins_are_exact_https_only() {
+        let got = dashboard_origins("https://mdashboard.gokwik.co, http://evil.com,https://*.gokwik.co,https://a.dev/ ,http://localhost:5173,");
+        let got: Vec<&str> = got.iter().map(|h| h.to_str().unwrap()).collect();
+        assert_eq!(got, vec!["https://mdashboard.gokwik.co", "http://localhost:5173"]);
+    }
 
     #[test]
     fn hmac_hex_and_base64() {

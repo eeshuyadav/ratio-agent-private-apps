@@ -16,7 +16,9 @@
     "a2a:test": "npm --prefix a2a test",
     "a2a:typecheck": "npm --prefix a2a run typecheck",
     "memory:typecheck": "tsc -p builder-memory --noEmit",
-    "memory:test": "node --test builder-memory/test/*.test.ts"
+    "memory:test": "node --test builder-memory/test/*.test.ts",
+    "starter:pack:private": "node src/tools/pack-private-starter.ts",
+    "template:build:private": "node --env-file-if-exists=.env src/tools/build-private-template.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1178.0",
