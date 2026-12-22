@@ -1,4 +1,8 @@
-export { DEFAULTS, problemFor, SdkBuilderBackend, type SdkBackendOptions, sessionIdFor } from './backend.ts';
+export { DEFAULTS, type PublishOutcome, type Publisher, type PublishRequest, problemFor, publishEmissions, RecordingPublisher, SdkBuilderBackend, type SdkBackendOptions, sessionIdFor } from './backend.ts';
+export { EcosystemBuildPublisher, ecosystemUpload, developerAuth } from './publish/ecosystem.ts';
+export { LocalRuntimePublisher } from './publish/local.ts';
+export { DevUpRuntimeControl, type RuntimeControl, RuntimeSecrets } from './publish/runtime.ts';
+export { publisherFromEnv, publisherMode, PUBLISHER_MODES } from './publish/select.ts';
 export { CallbackServer } from './callbackServer.ts';
 export { loadBackendConfig } from './config.ts';
 export { FAILURES, TurnFailure } from './errors.ts';

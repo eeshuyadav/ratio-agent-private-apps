@@ -1,27 +1,42 @@
 import { join } from 'node:path';
 import { storageFromEnv } from '../../builder-memory/src/index.ts';
 import { BuilderMemory } from '../../builder-memory/src/memory.ts';
-import { SdkBuilderBackend } from './backend.ts';
+import type { MemoryStorage } from '../../builder-memory/src/storage.ts';
+import { type FakeTurnContext, SdkBuilderBackend } from './backend.ts';
 import { CallbackServer } from './callbackServer.ts';
 import { type BackendConfig, loadBackendConfig } from './config.ts';
 import { loadKit } from './kit.ts';
+import type { RuntimeControl } from './publish/runtime.ts';
+import { publisherFromEnv } from './publish/select.ts';
 import { SqliteBuilderRepository } from './repo.ts';
-import { E2BSandboxProvider, LocalProcessSandboxProvider } from './sandbox.ts';
+import { E2BSandboxProvider, LocalProcessSandboxProvider, type SandboxProvider } from './sandbox.ts';
+import type { FakeScript } from './runner/protocol.ts';
+import type { TurnTrace } from './trace.ts';
 import { TurnTokens } from './tokens.ts';
 import { TurnRegistry } from './turnRegistry.ts';
 
+export interface BackendOverrides {
+  readonly env?: NodeJS.ProcessEnv;
+  readonly storage?: MemoryStorage;
+  readonly fakeScript?: (c: FakeTurnContext) => FakeScript;
+  readonly control?: RuntimeControl;
+  readonly onTrace?: (t: TurnTrace) => void;
+}
+
 export interface RunningBackend {
   readonly backend: SdkBuilderBackend;
+  readonly repo: SqliteBuilderRepository;
+  readonly sandboxes: SandboxProvider;
   readonly callbackUrl: string;
   close(): Promise<void>;
 }
 
-export async function sdkBackendFromEnv(cfg: BackendConfig = loadBackendConfig()): Promise<RunningBackend> {
+export async function sdkBackendFromEnv(cfg: BackendConfig = loadBackendConfig(), x: BackendOverrides = {}): Promise<RunningBackend> {
   if (!cfg.tokenSecret) throw new Error('BUILDER_TOKEN_SECRET is required for BUILDER_BACKEND=sdk');
   if (!cfg.llmBaseUrl) throw new Error('BUILDER_LLM_BASE_URL is required: the control plane LLM proxy, for example https://cp.example.com/llm');
   if (cfg.sandbox === 'e2b' && !cfg.e2bApiKey) throw new Error('E2B_API_KEY is required for BUILDER_SANDBOX=e2b');
   if (cfg.sandbox === 'e2b' && !cfg.publicUrl?.startsWith('https://')) throw new Error('BUILDER_PUBLIC_URL must be an https URL reachable from E2B');
-  const storage = storageFromEnv();
+  const storage = x.storage ?? storageFromEnv();
   const memory = new BuilderMemory({ storage });
   const repo = new SqliteBuilderRepository(cfg.dbPath);
   const tokens = new TurnTokens(cfg.tokenSecret);
@@ -52,9 +67,14 @@ export async function sdkBackendFromEnv(cfg: BackendConfig = loadBackendConfig()
     maxLimitGrants: cfg.maxLimitGrants,
     busy: { retries: cfg.busyRetries, backoffMs: cfg.busyBackoffMs },
     idlePauseMs: cfg.idlePauseMs,
+    publisher: await publisherFromEnv(repo, x.env ?? process.env, x.control ? { control: x.control } : {}),
+    ...(x.fakeScript ? { fakeScript: x.fakeScript } : {}),
+    ...(x.onTrace ? { onTrace: x.onTrace } : {}),
   });
   return {
     backend,
+    repo,
+    sandboxes,
     callbackUrl: cfg.publicUrl ?? local,
     close: async () => {
       await backend.shutdown();
