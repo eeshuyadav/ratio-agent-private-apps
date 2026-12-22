@@ -1,5 +1,5 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { createHmac } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { createServer as createHttpServer, type Server } from "node:http";
 import { createServer as createNetServer } from "node:net";
@@ -165,8 +165,15 @@ try {
     expect(up, `${url} did not come up; see ${logs}`);
   }
 
-  const gwSecrets = JSON.parse(readFileSync(gatewaySecrets, "utf8")) as { internal_key: string; apps: Record<string, { client_secret: string }> };
-  const session = execFileSync(bin("gateway"), ["dev-session", mid], { cwd: work, env: { ...process.env, GATEWAY_SECRETS: gatewaySecrets }, encoding: "utf8" }).trim();
+  const gwSecrets = JSON.parse(readFileSync(gatewaySecrets, "utf8")) as { internal_key: string; apps: Record<string, { client_secret: string; client_id: string }> };
+  const appStoreSession = () => {
+    const now = Math.floor(Date.now() / 1000);
+    const creds = gwSecrets.apps[slug];
+    const h = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+    const p = Buffer.from(JSON.stringify({ iss: "ratio-app-store", aud: creds.client_id, dest: mid, iat: now, nbf: now, exp: now + 60, jti: randomUUID() })).toString("base64url");
+    return `${h}.${p}.${createHmac("sha256", creds.client_secret).update(`${h}.${p}`).digest("base64url")}`;
+  };
+  const session = appStoreSession();
   const configFile = path.join(storage, slug, mid, "config.json");
   const readConfig = () => {
     try {
