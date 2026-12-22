@@ -9,6 +9,8 @@ import { type AppVersion, WEBHOOK_TOPICS } from './types.ts';
 import { checkAdminZip } from './zip.ts';
 
 export type PublishErrorCode =
+  | 'unknown_scope'
+  | 'no_category'
   | 'prod_not_allowed'
   | 'invalid_input'
   | 'bad_zip'
@@ -185,13 +187,31 @@ export async function publishPrivate(input: PublishPrivateInput, deps: PublishDe
       log({ level: 'warn', msg: 'no developerId, cannot look up an app created before a crash', step: 'app' });
     }
     if (!appId) {
+      const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      let scopeIds = [...input.scopes];
+      if (scopeIds.some((x) => !uuid.test(x))) {
+        const known = await client.listScopes();
+        scopeIds = input.scopes.map((code) => {
+          if (uuid.test(code)) return code;
+          const hit = known.find((k) => k.code === code);
+          if (!hit) throw new PublishError('unknown_scope', 'app', `scope ${code} is not offered by the ecosystem`);
+          return hit.id;
+        });
+      }
+      let categoryIds = input.categoryIds?.length ? [...input.categoryIds] : [];
+      if (!categoryIds.length || categoryIds.some((x) => !uuid.test(x))) {
+        const cats = await client.listCategories();
+        const want = categoryIds.length ? categoryIds : ['Other'];
+        categoryIds = want.map((c) => (uuid.test(c) ? c : (cats.find((k) => k.name.toLowerCase() === c.toLowerCase()) ?? cats.find((k) => k.name === 'Other') ?? cats[0])?.id)).filter((x): x is string => Boolean(x));
+        if (!categoryIds.length) throw new PublishError('no_category', 'app', 'the ecosystem returned no app categories');
+      }
       try {
         const created = await client.createApplication({
           name: appName,
           description: input.description ?? `Private app ${input.appSlug} built for one store by Ratio App Builder.`,
-          categoryIds: input.categoryIds ?? ['other'],
+          categoryIds,
           redirectUri: input.redirectUri || undefined,
-          scopeIds: input.scopes.length ? input.scopes : undefined,
+          scopeIds: scopeIds.length ? scopeIds : undefined,
           appType: 'private',
           merchantIds: [input.merchantId],
           appKind: 'embedded',

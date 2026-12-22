@@ -151,6 +151,16 @@ export class EcosystemClient {
     return body.data;
   }
 
+  async listScopes(): Promise<{ id: string; code: string }[]> {
+    const data = await this.#data<Record<string, { id: string; code: string }[]> | { id: string; code: string }[]>({ method: 'GET', path: '/scopes', query: { limit: 500 } });
+    return Array.isArray(data) ? data : Object.values(data).flat();
+  }
+
+  async listCategories(): Promise<{ id: string; name: string }[]> {
+    const data = await this.#data<{ id: string; name: string }[] | { categories: { id: string; name: string }[] }>({ method: 'GET', path: '/categories' });
+    return Array.isArray(data) ? data : data.categories;
+  }
+
   createApplication(req: CreateApplicationRequest): Promise<Application> {
     return this.#data({ method: 'POST', path: '/applications', json: req });
   }

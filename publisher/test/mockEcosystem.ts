@@ -182,6 +182,12 @@ export class MockEcosystem {
     const now = new Date(this.clock()).toISOString();
     let m: RegExpExecArray | null;
 
+    if (method === 'GET' && p === '/scopes') {
+      return this.#send(res, req, 200, { success: true, data: { orders: [{ id: '11111111-1111-4111-8111-111111111111', code: 'read_orders' }, { id: '22222222-2222-4222-8222-222222222222', code: 'write_orders' }], products: [{ id: '33333333-3333-4333-8333-333333333333', code: 'read_products' }] } });
+    }
+    if (method === 'GET' && p === '/categories') {
+      return this.#send(res, req, 200, { success: true, data: [{ id: '44444444-4444-4444-8444-444444444444', name: 'Marketing' }, { id: '55555555-5555-4555-8555-555555555555', name: 'Other' }] });
+    }
     if (method === 'POST' && p === '/applications') {
       const b = json();
       const errs: string[] = [];

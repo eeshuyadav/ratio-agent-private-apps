@@ -25,7 +25,7 @@ export function planCalls(input: PublishPrivateInput, gatewayBaseUrl: string, op
       step: 'app',
       method: 'POST',
       path: '/applications',
-      body: { name, categoryIds: input.categoryIds ?? ['other'], redirectUri: input.redirectUri || undefined, scopeIds: input.scopes.length ? input.scopes : undefined, appType: 'private', merchantIds: [input.merchantId], appKind: 'embedded' },
+      body: { name, categoryIds: input.categoryIds?.length ? input.categoryIds : ['<Other category id from GET /categories>'], redirectUri: input.redirectUri || undefined, scopeIds: input.scopes.length ? input.scopes.map((x) => `<id of ${x} from GET /scopes>`) : undefined, appType: 'private', merchantIds: [input.merchantId], appKind: 'embedded' },
       when: 'no app with this name exists',
     },
     { step: 'whitelist', method: 'GET', path: '/applications/:appId/private-merchants' },
