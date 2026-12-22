@@ -40,7 +40,7 @@ file: they put a patch under `state` in `.builder/updates.json`.
 |---|---|---|
 | `phase` | `intake`, `discovery`, `plan_pending`, `building`, `reviewing`, `testing`, `publish_pending`, `publishing`, `live`, `paused`, `failed` | each skill advances it on exit; `paused` only through the backend's `pause` |
 | `openQuestion` | `{id, text, options: [{id, label}] (2 to 5), askedAt}` or `null` | discovery, the same question it sends; cleared when answered |
-| `liveVersion`, `draftVersion` | release number (integer, `releases/vN/`) or `null` | backend `recordRelease` |
+| `liveVersion`, `draftVersion` | semver `MAJOR.MINOR.PATCH` (release folder `releases/<semver>/`) or `null` | backend `recordRelease` |
 | `kitVersion` | pinned at `createApp` | backend `upgradeKit` only |
 | `work.mode` | `new`, `change`, `debug` | intake, change-request, debugger |
 | `work.plan.cardId`, `work.plan.hash` | the last `plan_card` sent and its `planHash` | plan-writer |

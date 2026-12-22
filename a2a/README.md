@@ -53,6 +53,7 @@ answers. A second test runs the client_credentials path and a 429.
 | `A2A_RATE_WRITES_PER_MIN`, `A2A_RATE_READS_PER_MIN` | `60`, `1200` | Per store |
 | `A2A_STREAMS_PER_APP` | `3` | Open streams per store and app |
 | `A2A_MAX_IN_FLIGHT` | `256` | Requests in flight before the server answers 503 |
+| `BUILDER_BACKEND` | `fake` | `fake` (scripted) or `sdk` (the Claude Agent SDK backend in `builder-backend/`, configured by its `BUILDER_*` env) |
 
 ## Layout
 
@@ -143,7 +144,9 @@ Provider metadata, required on every message, under `message.metadata.builder`:
   "chatRef": "optional", "language": "optional", "traceparent": "optional" }
 ```
 
-Any other key, in the block or beside it, is refused with `invalid_request`.
+Any other key, in the block or beside it, is refused with `invalid_request`. `storeId` and `mid` use the memory id
+charset `A-Za-z0-9._:-` (at most 128, no `..`), in the metadata and in the token's `builder_store` and `builder_mid`
+claims.
 
 ### Builder to Arya
 
@@ -153,17 +156,17 @@ that change the state are also sent as the task's `status.message`.
 | kind | artifactId | Fields | State |
 | --- | --- | --- | --- |
 | `question` | `question-<questionId>` | `questionId`, `text`, `options` (2 to 5 of `{id, label}`), `allowFreeText`, `multiSelect?`, `why` | `input-required` |
-| `plan_card` | `plan-<cardId>` | `cardId`, `planHash` (sha256 hex, see Hashes), `shopperSees[]`, `merchantControls[]`, `storeData {reads[], changes[]}`, `wontDo[]` | `input-required` |
+| `plan_card` | `plan-<cardId>` | `cardId`, `planHash` (sha256 hex, see Hashes), `title`, `shopperSees[]`, `merchantControls[]`, `storeData {reads[], changes[]}`, `wontDo[]`, `acceptance[] {id: AC1.., text}`, `scopes[]` (`read_*`/`write_*`) | `input-required` |
 | `progress` | `progress` | `text` (one line) | `working` |
 | `preview` | `preview` | `url`, `expiresAt` | `working` |
 | `test_report` | `test-report` | `passed`, `items[] {name, type: screen or flow, result: pass or fail, screenshots[], note?}` | `working` |
 | `publish_card` | `publish-<cardId>` | `cardId`, `version` (`MAJOR.MINOR.PATCH`), `versionHash` (sha256 hex), `goesLive[]`, `canAccess[]` | `input-required` |
 | `install_ready` | `install-ready` | `version`, `installUrl?` (first publish only) | `working` |
 | `done` | `done` | `summary` (merchant's words), `changes[]`, `version` (semver or `null`) | `completed` |
-| `problem` | `problem` | `what`, `next`, `retrying`, `limit?` (`budget`) | `failed`, `working` if `retrying`, or `input-required` waiting for `continue` with `limit: budget` |
+| `problem` | `problem` | `code` (`out_of_scope`, `needs_info`, `build_failed`, `test_failed`, `platform_error`, `budget_exceeded`, `timeout`, `canceled`, `internal`), `what`, `next`, `retrying`, `limit?` (`budget`), optional `options[] {id, label}` (2 to 5) | `failed`, `working` if `retrying`, or `input-required` waiting for `continue` with `limit: budget` |
 
-A backend that hits a cost, time or turn budget emits `problem` with `limit: "budget"` and `retrying: false`. The task
-is paused, not failed: it waits for `continue`, as Kalp does with `waitingFor: continue`.
+A backend that hits a cost, time or turn budget emits `problem` with `code: "budget_exceeded"`, `limit: "budget"` and
+`retrying: false`. The task is paused, not failed: it waits for `continue`, as Kalp does with `waitingFor: continue`.
 
 ### Rules the server enforces
 
@@ -189,7 +192,8 @@ is paused, not failed: it waits for `continue`, as Kalp does with `waitingFor: c
 ### Hashes
 
 - `planHash` = sha256 hex of the canonical JSON (keys sorted, no whitespace) of
-  `{shopperSees, merchantControls, storeData: {reads, changes}, wontDo}`.
+  `{title, shopperSees, merchantControls, storeData: {reads, changes}, wontDo, acceptance, scopes}`, so the merchant
+  approves exactly what the app may do.
 - `versionHash` = sha256 hex of the canonical JSON of `{planHash, version, manifestSha256, bundleSha256}`. The server
   cannot recompute it; the backend must.
 

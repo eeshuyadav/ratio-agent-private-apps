@@ -8,9 +8,10 @@ One contract for the A2A server (`a2a/`), the per-app memory
 |---|---|---|---|
 | Messages, Arya to builder and builder to Arya | `src/messages.ts` | `schema/messages.schema.json` (`$defs/AryaInput`, `$defs/BuilderOutput`) | `a2a/src/contract.ts` (`parseSend`, `validateOutput`) |
 | Turn input handed to `BuilderBackend` | `src/turn.ts` (`BuilderInput`, `TurnInput`, `toTurnInput`) | `schema/turn-input.schema.json` | `a2a/src/engine.ts` builds it |
+| Backend input events: `runtime_alert`, `install_result` (internal, never A2A) | `src/events.ts` (`BackendEvent`, `validateBackendEvent`) | `schema/backend-events.schema.json` | the builder backend, before it runs a turn for one |
 | STATE.json | `src/state.ts` | `schema/state.schema.json` | `builder-memory/src/schema.ts` (`validateState`, `validateStatePatch`) |
 | Plan hash, version hash, approval bytes, turn ids | `src/hash.ts` | none | `a2a/src/contract.ts` recomputes `planHash`; `a2a/src/approval.ts` verifies over `approvalMessage` |
-| Id patterns and limits | `src/ids.ts`, `LIMITS` | inlined as `pattern` and `maxLength` | both packages import them |
+| Id patterns, limits, semver order | `src/ids.ts` (`compareSemver`, `PLAN_SCOPE`), `LIMITS` | inlined as `pattern` and `maxLength` | both packages import them |
 
 `src/jsonschema.ts` is a small validator for the subset of JSON Schema these
 files use. It throws on any keyword it does not know, so a schema cannot
@@ -28,10 +29,10 @@ behaviour changes.
   refused, hashes are lowercase sha256 hex, versions are `MAJOR.MINOR.PATCH`,
   `expiresAt` is ISO UTC, `screenshots` is required, a passed report cannot
   hold a failing item.
-- **Budget pause**: `problem` has an optional `limit: "budget"` (with `retrying: false`). The A2A server then pauses
-  the task waiting for `continue` instead of failing it, and the merchant's reply reaches the backend as the
-  `continue` event, now also a `BuilderInput`. Both additions are optional, so earlier outputs and backends are
-  unchanged and `CONTRACT_VERSION` stays `1.0.0`.
+- **Budget pause**: `problem` has an optional `limit: "budget"`, allowed only with `code: "budget_exceeded"` and
+  `retrying: false`. The A2A server then pauses the task waiting for `continue` instead of failing it, and the
+  merchant's reply reaches the backend as the `continue` event, also a `BuilderInput`. A `budget_exceeded` problem
+  without `limit` is terminal: the task fails.
 - **STATE.json and phases**: `builder-memory` (enforced, tested). Two phases
   the kit needs were added (`reviewing`, `publishing`); the kit's gate, slice
   and attempt fields became a strict `work` block. `openQuestion.options` now
@@ -44,12 +45,25 @@ behaviour changes.
   (always true: unverified approvals never reach the backend), and the context
   carries a stable `turnId` usable as the memory turn id.
 
+## Version 2.0.0
+
+- Versions are semver `MAJOR.MINOR.PATCH` everywhere: publish card, STATE
+  `liveVersion` and `draftVersion`, CHANGELOG entries, `releases/<semver>/`.
+  `compareSemver` orders them.
+- `plan_card` carries `title`, `acceptance` (`{id: AC1.., text}`) and the
+  requested `scopes`; `planHash` covers them.
+- `problem` carries a `code` (`PROBLEM_CODES`) and optional `options` shaped
+  like a question's options.
+- Runtime alerts and install results are backend input events, not A2A
+  messages. They are valid `TurnEvent`s, so a backend can run a turn for one.
+- Store and merchant ids use the memory charset `A-Za-z0-9._:-` in `a2a` too.
+
 ## How each package uses it
 
 - `a2a` imports it by relative path (`../../contract/src/index.ts`).
 - `builder-memory` imports it by relative path.
 - `builder-kit/protocol/hash.ts` re-exports `src/hash.ts`. The kit keeps
-  byte-identical copies of the three schemas in `builder-kit/protocol/`,
+  byte-identical copies of the four schemas in `builder-kit/protocol/`,
   because those are files the agent reads inside the sandbox;
   `builder-kit/protocol/protocol.test.ts` and `test/consistency.test.ts` fail
   on drift.
@@ -69,7 +83,9 @@ npm run contract:test
 `test/consistency.test.ts` checks that every example in `examples/` passes
 both the JSON Schema and the A2A validator, that every file in
 `examples/invalid/` is refused by both, that the kit's examples and schema
-copies match, that STATE.json written by `builder-memory` matches the schema
+copies match, that every file in `examples/events/` passes the events schema,
+`validateBackendEvent` and the turn input schema while `examples/events/invalid/`
+is refused, that STATE.json written by `builder-memory` matches the schema
 at each step, that the kit's hash and the A2A approval check agree, and runs
 the scripted fake through the A2A engine end to end, checking every output,
 turn input and STATE.json against the schemas.

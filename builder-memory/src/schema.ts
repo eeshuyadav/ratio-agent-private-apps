@@ -45,8 +45,8 @@ export type WorkPatch = Partial<{
 
 export type StatePatch = Partial<{
   phase: Exclude<Phase, 'paused'>;
-  liveVersion: number | null;
-  draftVersion: number | null;
+  liveVersion: string | null;
+  draftVersion: string | null;
   openQuestion: OpenQuestion | null;
   a2a: Partial<A2ARefs>;
   merchant: { mid: string | null };
@@ -58,8 +58,8 @@ export type Gate = 'plan' | 'publish';
 export type Decision = { id: string; question: string; answer: string; reason: string; at: string; turnId: string };
 export type DecisionInput = { id?: string; question: string; answer: string; reason: string; at?: string };
 
-export type ChangelogEntry = { version: number; summary: string; at: string };
-export type ChangelogInput = { version: number; summary: string; at?: string };
+export type ChangelogEntry = { version: string; summary: string; at: string };
+export type ChangelogInput = { version: string; summary: string; at?: string };
 
 const ISO = ISO_UTC;
 const KIT = KIT_VERSION;
@@ -101,12 +101,12 @@ function iso(v: unknown, path: string): string {
   return v;
 }
 
-function version(v: unknown, path: string): number {
-  if (typeof v !== 'number' || !Number.isInteger(v) || v < 1 || v > 1_000_000) fail(path, 'expected a positive integer');
-  return v;
+function version(v: unknown, path: string): string {
+  if (typeof v !== 'string' || !SEMVER.test(v)) fail(path, 'expected a version like 1.2.0');
+  return v as string;
 }
 
-function nullableVersion(v: unknown, path: string): number | null {
+function nullableVersion(v: unknown, path: string): string | null {
   return v === null ? null : version(v, path);
 }
 

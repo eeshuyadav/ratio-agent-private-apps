@@ -327,7 +327,7 @@ export class Engine {
     } catch (e) {
       if (ctrl.signal.aborted || input.kind === 'cancel') return;
       const what = e instanceof Error ? e.message.slice(0, 200) : 'the builder stopped';
-      await this.serial(() => this.applyOutput(taskId, { kind: 'problem', what: `The builder hit an error: ${what}`, next: 'Nothing was published. Ask again to retry.', retrying: false })).catch(() => undefined);
+      await this.serial(() => this.applyOutput(taskId, { kind: 'problem', code: 'internal', what: `The builder hit an error: ${what}`, next: 'Nothing was published. Ask again to retry.', retrying: false })).catch(() => undefined);
     }
   }
 

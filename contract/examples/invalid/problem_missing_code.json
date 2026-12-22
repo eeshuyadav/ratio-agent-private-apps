@@ -1,0 +1,6 @@
+{
+  "kind": "problem",
+  "what": "x",
+  "next": "y",
+  "retrying": false
+}

@@ -31,7 +31,7 @@ stays small and the tester does not grade its own build.
    true`, `phase: "publish_pending"`. Any fail: `testsPassed: false`,
    `phase: "building"` with fix slice `F<n>` naming the failed items
    (increment `state.work.attempts.fix.<AC>`; at 3 write `problem`,
-   `retrying: false`, `next` = "Try another approach, change the plan, or
+   code `test_failed`, `retrying: false`, `next` = "Try another approach, change the plan, or
    stop").
 
 ## Ends with exactly one message

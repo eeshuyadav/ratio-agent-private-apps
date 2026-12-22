@@ -1,0 +1,13 @@
+{
+  "kind": "problem",
+  "code": "needs_info",
+  "what": "x",
+  "next": "y",
+  "retrying": false,
+  "options": [
+    {
+      "id": "a",
+      "label": "A"
+    }
+  ]
+}

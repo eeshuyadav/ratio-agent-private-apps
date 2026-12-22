@@ -12,12 +12,16 @@ description: Writes the plan card the merchant approves (what shoppers see, what
 - `reference/plan-card-rules.md`, `reference/PRD.template.md`.
 
 ## Steps
-1. Draft the card (`reference/plan-card-rules.md`): `shopperSees`,
-   `merchantControls`, `storeData.reads`, `storeData.changes`, `wontDo`.
+1. Draft the card (`reference/plan-card-rules.md`): `title` (one line, at
+   most 120 chars), `shopperSees`, `merchantControls`, `storeData.reads`,
+   `storeData.changes`, `wontDo`, and `scopes`: the Ratio scopes the app may
+   use (`read_orders`, `write_discounts`, ...; fewest possible, from the
+   intake fit matrix).
    Every merchant-tweakable value goes in `merchantControls` (AGENTS.md
    section 4).
-2. Write 3 to 8 acceptance items `AC1..ACn`. Each is something the tester can
-   do on the sandbox store and see pass or fail.
+2. Write 3 to 8 acceptance items `AC1..ACn` and put them on the card as
+   `acceptance: [{id, text}]`. Each is something the tester can do on the
+   sandbox store and see pass or fail.
 3. Write `PRD.md` from the template: access patterns table, entities, handlers, settings, scopes, limits
    math, acceptance items.
 4. Write `PLAN.md`: a title and the merchant's goal, the card as Markdown,
@@ -35,12 +39,16 @@ description: Writes the plan card the merchant approves (what shoppers see, what
    from step 1. The hash changes; the old card is void.
 
 ## Ends with exactly one message
-`plan_card` with `cardId`, `planHash` and the card fields. The dashboard
-shows approve and reject.
+`plan_card` with `cardId`, `planHash`, `title`, the card fields,
+`acceptance` and `scopes`. `planHash` covers all of them, so the merchant
+approves exactly what the app may do. The dashboard shows approve and
+reject.
 
 ## Exit criteria
 - `planHash(card) == state.work.plan.hash == message.planHash`.
 - `wontDo` has at least one item. `storeData.changes` lists every Ratio
-  write, naming what it changes.
+  write, naming what it changes, and every `write_*` scope has a line there.
+- `scopes` lists every scope the app needs and no more; the reviewer and the
+  manifest use only these.
 - Every acceptance item maps to a slice in PLAN.md.
 - No code written. The builder starts only after a verified plan approval.

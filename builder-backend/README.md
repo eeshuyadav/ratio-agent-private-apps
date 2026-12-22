@@ -1,0 +1,112 @@
+# builder-backend
+
+The real `BuilderBackend` for the A2A server: it runs the private-app Builder agent on the official Claude Agent SDK (`@anthropic-ai/claude-agent-sdk`, pinned to `0.3.356`), one turn at a time, inside the app's E2B sandbox.
+
+Select it in `a2a` with `BUILDER_BACKEND=sdk` (default `fake`, the scripted backend).
+
+## Shape
+
+```
+a2a Engine ── BuilderBackend.handle(event) ──> SdkBuilderBackend (this package, runs next to a2a)
+                                                 │  beginTurn (builder-memory), recordApproval, endTurn
+                                                 │  copies CLAUDE.md, skills, kit and memory into the sandbox
+                                                 │  starts the runner with the E2B command API, reads NDJSON
+                                                 ▼
+E2B sandbox (template ratio-private-app, one per app)
+  node /opt/builder-runner/src/runner/runner.ts <spec>     reads and deletes the spec file
+    query({ prompt, options })  ── claude child ──> ANTHROPIC_BASE_URL = control plane /llm (per-turn token)
+      sessionStore: HttpSessionStore ───────────────> backend /builder/session/{load,append,close}
+      mcpServers.builder (http) ────────────────────> backend /builder/mcp
+```
+
+- **Where `query()` runs.** Inside the sandbox, in `src/runner/runner.ts`. The backend writes a per-attempt spec file (tokens, prompt, limits, fence scope) outside the workspace, starts the runner, and reads frames: `start`, `delta`, `tool`, `fence`, `session`, `keepalive`, then exactly one `result` or `error`.
+- **Model access.** The claude child gets only `ANTHROPIC_BASE_URL` (the control plane LLM proxy) and `ANTHROPIC_AUTH_TOKEN`, a per-turn HS256 token (audience `llm`, bound to app, task, turn and attempt, carrying the remaining USD budget). `src/services/llmProxy.ts` accepts these tokens when `BUILDER_TOKEN_SECRET` is set (same secret as the backend), records usage under `builder:<app>:<task>:<turn>:<attempt>` and refuses with 403 once the turn budget is spent. No Anthropic key or OAuth token enters the sandbox.
+- **Sessions.** The SDK `SessionStore` is `HttpSessionStore` (runner side) over three routes. Each append carries `appendId` (reused when the SDK retries the same batch) and `appendSeq` (1..n per attempt); the server dedupes on `(app, session, subpath, turn, attempt, appendSeq)` and answers 409 on a different id for a used seq. `close` reports missing sequence numbers. Sessions are keyed by app plus conversation (the A2A task): the session id is derived from both, and the token names the only session it may touch. Storage is behind `SessionRepository` (`src/repo.ts`, SQLite now). The first turn of a task passes `sessionId`, later turns `resume`.
+- **Tools.** An HTTP MCP server at `/builder/mcp`, behind a per-turn token (audience `mcp`, bound to app, task, turn, attempt and tool scopes) and refused unless that exact turn is live:
+  - `emit_message`: the one A2A message of the turn, validated by `a2a/src/contract.ts`; a second call is refused.
+  - `record_memory`: `TurnUpdates` for `endTurn`, validated with builder-memory's patch validator; calls merge.
+  - `request_provisioning`: stores a pending action, nothing else.
+  - `run_checks`: runs the kit checks inside the sandbox.
+
+  The sandbox never holds S3, AWS or Ratio credentials. The backend copies memory files in before the turn and applies updates after it. `.builder/message.json` and `.builder/updates.json` are read as a fallback.
+- **Prompt.** The kit's `AGENTS.md` is written byte-identical as `CLAUDE.md`, the skills as `.claude/skills/*`, loaded by `settingSources: ['project']`. The system prompt is the `claude_code` preset plus a fixed `SYSTEM_APPEND`, with `excludeDynamicSections`, so the cached prefix is the same every turn. The kit folder (protocol, checks, platform types) sits outside the workspace (`/home/user/.kit`). App memory (the `beginTurn` prompt block) and the turn input go in the user message.
+
+## `query()` options
+
+Built by `src/runner/options.ts`:
+
+| Option | Value | Why |
+|---|---|---|
+| `cwd` | `/home/user/app` | fixed path, so the SDK project key is stable across sandboxes |
+| `settingSources` | `['project']` | loads `CLAUDE.md` and `.claude/skills` from the workspace, never user settings |
+| `systemPrompt` | preset `claude_code`, `append: SYSTEM_APPEND`, `excludeDynamicSections: true` | Claude Code behaviour, stable cache prefix |
+| `skills` | the 9 kit skills | Skill tool enabled for exactly these |
+| `tools` | Read, Write, Edit, Glob, Grep, Bash, TodoWrite | base set |
+| `allowedTools` | the base set plus the 4 `mcp__builder__*` tools | everything else is denied in `dontAsk` |
+| `disallowedTools` | WebFetch, WebSearch, Task, Agent, NotebookEdit, KillShell, BashOutput, ExitPlanMode | removed from context |
+| `permissionMode` | `dontAsk` | see below |
+| `mcpServers` | `builder`: http, bearer token | delivered over stdin, so the token is not in argv or env |
+| `strictMcpConfig` | `true` | ignore any `.mcp.json` the agent writes |
+| `maxTurns`, `maxBudgetUsd` | 60, remaining task budget | per-query ceilings inside the task budget |
+| `model` | `claude-sonnet-5-5` for intake and discovery, `claude-opus-5-5` otherwise | `BUILDER_MODEL_SMALL`, `BUILDER_MODEL_LARGE`, `BUILDER_MODEL_BY_PHASE` |
+| `includePartialMessages` | `true` | text deltas for the trace |
+| `env` | allow-list (`src/runner/childEnv.ts`) | only PATH, HOME, locale, CA vars, the proxy URL and token, a per-attempt `CLAUDE_CONFIG_DIR`, `DISABLE_AUTOUPDATER` and retry and telemetry switches |
+| `sessionStore`, `sessionId`/`resume`, `loadTimeoutMs` | HTTP store, 15 s | transcripts live in the backend |
+| `hooks.PreToolUse` | the fence | deny layer before the permission mode |
+
+**Permission mode.** `bypassPermissions` is never used. The builder needs Write, Edit and Bash, so it runs `dontAsk` with an explicit allow-list: an unlisted tool is denied without a prompt, and nothing can ask a human mid-turn. The PreToolUse fence runs before the permission mode and denies:
+- paths outside the workspace (lexical and realpath), `..`, `~`, NUL;
+- writes to `CLAUDE.md`, `.claude/`, `.builder/` (except `updates.json` and `message.json`) and the kit folder;
+- reads of `.env*`, keys, `.npmrc`, `.netrc`, the spec and config dirs, `/proc`, `/sys`, `~/.ssh`, `~/.aws`;
+- unknown tools and unknown arguments, other MCP servers, oversized MCP input;
+- risky Bash: network tools, env dumps, credential paths, `sudo`, `git push`, `npm publish`.
+
+Every denial lands in the turn trace. The Bash checks are a textual tripwire: globs, variables and scripts the agent writes can evade them. The sandbox is the real boundary (one app per sandbox, no credentials inside), and the tokens it could steal are short-lived and bound to one turn attempt.
+
+## Limits and failures
+
+- **Per task**, scaled by the intent: a first build gets 600 tool calls and 3 h of active time, an edit 200 and 30 min (`BUILDER_BUILD_*`, `BUILDER_EDIT_*`). USD budget $17.50 and 20M tokens (`BUILDER_BUDGET_USD`, `BUILDER_BUDGET_TOKENS`). Hitting one **pauses** the task: the backend emits `problem` with `code: "budget_exceeded"`, `limit: "budget"` and `retrying: false`, and the A2A task waits in `input-required` for `continue`. The `continue` input grants another window; cancelling the task stops it. After `BUILDER_MAX_LIMIT_GRANTS` (2) the task fails with `problem` code `budget_exceeded` (or `timeout`) and no `limit`. The agent cannot set `limit` itself.
+- **Per turn**: watchdog 3 min for intake, discovery and plan turns, 15 min for build, review, test and publish turns (`BUILDER_WATCHDOG_SHORT_MS`, `BUILDER_WATCHDOG_LONG_MS`), `maxTurns`, and the runner's own deadline. A2A cancel aborts the runner and kills the sandbox.
+- **Taxonomy** (`src/errors.ts`): every failure has a kind, terminal or transient, and a certainty (`did_not_run`, `ran`, `indeterminate`). A turn is retried once, and only when the earlier attempt provably did not start. `(turnId, attempt)` is claimed in the database first, so a redelivered turn never runs twice; a crash after start is reported as "may have run". Model overload (429, 529, `overloaded`) is requeued with backoff up to `BUILDER_BUSY_RETRIES` (10 x 30 s), separately from that rule. A turn that ends without `emit_message` is nudged once, then fails with `no_message`.
+- **Gates by code**: before a build turn the plan gate is checked; before a publish turn the release gate, the test report, the approval hash, a frozen build whose tree hash still matches, and the kit checks on that frozen build. The backend, not the agent, sets gate hashes, `openQuestion` and `testsPassed` from the emitted message.
+- **Freeze**: when the agent emits a `publish_card`, the backend copies the workspace (minus memory, kit, instructions, `node_modules`, `.env*`) to `/home/user/.frozen/<semver>/`, hashes it, and replaces `versionHash` with `versionHash(planHash, version, manifestSha256, bundleSha256)` of that copy. On approval the `Publisher` deploys only that copy (default `RecordingPublisher` stores a pending `publish` action).
+
+## Traces
+
+Each turn attempt stores a timeline (`src/trace.ts`): events with milliseconds from the start, tool counts, fence denials, usage and cost, outcome and failure kind. `GET /builder/traces/<appId>` and `/builder/traces/<turnId>/<attempt>` with `Authorization: Bearer $BUILDER_ADMIN_TOKEN`. OTel export is not wired.
+
+## Lifecycle
+
+One sandbox per app, created from `ratio-private-app` and reconnected (which resumes a paused one) on the next turn; recreated if gone. It pauses after 30 minutes idle (`BUILDER_IDLE_PAUSE_MS`, defaults to `A2A_PAUSE_AFTER_MS`) and on the A2A pause event, which also pauses memory; the next answer resumes both. Cancel kills it.
+
+## Configuration
+
+| Env | Meaning |
+|---|---|
+| `BUILDER_TOKEN_SECRET` | 32+ bytes; signs session, MCP and LLM turn tokens. Set the same value in the control plane |
+| `BUILDER_PUBLIC_URL` | https URL that reaches the callback server from E2B (load balancer or tunnel) |
+| `BUILDER_CALLBACK_PORT`, `BUILDER_CALLBACK_HOST` | callback server bind, default `127.0.0.1:8790` |
+| `BUILDER_LLM_BASE_URL` | control plane LLM proxy, for example `https://cp.example.com/llm` |
+| `BUILDER_SANDBOX` | `e2b` (default) or `local` |
+| `E2B_API_KEY`, `BUILDER_TEMPLATE` | E2B, default template `ratio-private-app` |
+| `BUILDER_DB_PATH` | SQLite for sessions, attempts, traces, spend, frozen builds |
+| `BUILDER_KIT_DIR` | default `../builder-kit` |
+| `BUILDER_MEMORY_*` | see builder-memory |
+
+The template needs the runner: `npm run runner:pack` (writes `data/builder-runner.tgz`), then `npm run template:build:private`. The build installs the SDK with the `linux-x64` platform package into `/opt/builder-runner` and runs `claude --version` there, so an arch or libc mismatch fails the build.
+
+## Tests
+
+```
+cd builder-backend && npm install && npm test && npm run typecheck
+```
+
+No test spends money: the sandbox is `LocalProcessSandboxProvider` (a temp dir per app, seeded from `starter/`, the real runner as a child process) and the SDK is `fakeQuery`, which replays scripted message streams and makes real calls to the MCP server and the session store.
+
+### Live smoke test (opt-in, costs money)
+
+```
+BUILDER_LIVE=1 npm run smoke:live
+```
+
+One real intake turn in E2B with a real model. Needs `E2B_API_KEY`, `BUILDER_TOKEN_SECRET`, `BUILDER_PUBLIC_URL` (an https tunnel to `BUILDER_CALLBACK_PORT`), `BUILDER_LLM_BASE_URL` (a running control plane with `BUILDER_TOKEN_SECRET` and an upstream `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`), and the template built with the runner. Cost: the model budget is capped at `BUILDER_LIVE_BUDGET_USD` (default $1); an intake turn is expected to cost well under that. The sandbox runs for a few minutes and is killed at the end.

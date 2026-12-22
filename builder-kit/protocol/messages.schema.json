@@ -78,6 +78,26 @@
         }
       }
     },
+    "acceptance_item": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "text"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^AC[1-9][0-9]?$"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "pattern": "\\S"
+        }
+      }
+    },
     "question": {
       "type": "object",
       "additionalProperties": false,
@@ -133,10 +153,13 @@
         "kind",
         "cardId",
         "planHash",
+        "title",
         "shopperSees",
         "merchantControls",
         "storeData",
-        "wontDo"
+        "wontDo",
+        "acceptance",
+        "scopes"
       ],
       "properties": {
         "kind": {
@@ -149,6 +172,12 @@
         "planHash": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "pattern": "\\S"
         },
         "shopperSees": {
           "type": "array",
@@ -213,6 +242,24 @@
             "minLength": 1,
             "maxLength": 500,
             "pattern": "\\S"
+          }
+        },
+        "acceptance": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {
+            "$ref": "#/$defs/acceptance_item"
+          }
+        },
+        "scopes": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 20,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^(read|write)_[a-z][a-z0-9_]{1,62}$"
           }
         }
       }
@@ -470,6 +517,7 @@
       "additionalProperties": false,
       "required": [
         "kind",
+        "code",
         "what",
         "next",
         "retrying"
@@ -477,6 +525,19 @@
       "properties": {
         "kind": {
           "const": "problem"
+        },
+        "code": {
+          "enum": [
+            "out_of_scope",
+            "needs_info",
+            "build_failed",
+            "test_failed",
+            "platform_error",
+            "budget_exceeded",
+            "timeout",
+            "canceled",
+            "internal"
+          ]
         },
         "what": {
           "type": "string",
@@ -497,6 +558,30 @@
           "enum": [
             "budget"
           ]
+        },
+        "options": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 5,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/option"
+          }
+        }
+      },
+      "if": {
+        "required": [
+          "limit"
+        ]
+      },
+      "then": {
+        "properties": {
+          "code": {
+            "const": "budget_exceeded"
+          },
+          "retrying": {
+            "const": false
+          }
         }
       }
     },

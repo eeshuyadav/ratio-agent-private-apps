@@ -11,6 +11,7 @@ The contract is shared with the A2A server (`a2a/`) and the memory layer
 |---|---|---|
 | Messages to and from Arya | `contract/schema/messages.schema.json`, enforced by `a2a/src/contract.ts` | `messages.schema.json` |
 | Turn input | `contract/schema/turn-input.schema.json`, built by `a2a/src/engine.ts` | `turn-input.schema.json` |
+| Backend input events (runtime alerts, install results; not A2A) | `contract/schema/backend-events.schema.json`, `validateBackendEvent` in `contract/src/events.ts` | `backend-events.schema.json` |
 | STATE.json | `contract/schema/state.schema.json`, enforced by `builder-memory/src/schema.ts` | `state.schema.json`, fields in `state.md` |
 | Plan and version hashes | `contract/src/hash.ts` | `hash.ts` re-exports it |
 
@@ -23,16 +24,34 @@ drift from `contract/`. Change `contract/` first, then copy.
    files in `.builder/`. `STATE.json` wins over the conversation.
 2. **Read the turn input** (`turn-input.schema.json`, at `.builder/turn.json`).
    `event.kind` is one of `new_request`, `answer`, `approval`, `cancel`,
-   `pause`, or `continue` (a chained turn the backend starts itself).
+   `pause`, `continue` (a chained turn the backend starts itself, or the
+   merchant continuing after a budget pause),
+   `runtime_alert` or `install_result` (backend events from the runtime and
+   the installer, never from Arya).
 3. **Pick the skill** from `STATE.phase` and the event (routing table).
 4. **Do one step.** One question, one plan, one build slice, one review, one
    test run, one publish. Stop early rather than run out of time.
-5. **Write memory updates** to `.builder/updates.json` as the memory layer's
-   `TurnUpdates` (`state` patch, `decisions`, `changelog`, `plan`, `prd`,
-   `conversationSummary`). Never edit `.builder/STATE.json` in place: the
-   backend applies the patch with `endTurn`, which validates it.
-6. **Write exactly one message** from `messages.schema.json` to
-   `.builder/message.json`, then stop. The backend validates it and emits it.
+5. **Record memory updates** with the `mcp__builder__record_memory` tool as
+   the memory layer's `TurnUpdates` (`state` patch, `decisions`, `plan`,
+   `prd`, `conversationSummary`). Calls merge. Writing the same object to
+   `.builder/updates.json` is the fallback when the tool is not available.
+   Never edit `.builder/STATE.json` in place: the backend applies the patch
+   with `endTurn`, which validates it.
+6. **Emit exactly one message** from `messages.schema.json` with the
+   `mcp__builder__emit_message` tool, then stop. The tool validates it and
+   refuses a second message. `.builder/message.json` is the fallback. A turn
+   that ends without a message is nudged once, then fails.
+
+The kit itself (this folder, the checks and the platform types) sits outside
+the app workspace, at the path given in `<kit_dir>` in the user message, and
+is read-only. `mcp__builder__run_checks` runs the checks on the workspace.
+
+The backend, not the agent, owns these fields: the gate hashes from the cards
+you emit (`work.plan`, `work.release`), `openQuestion` from a question,
+`testsPassed` from a test report, and the `versionHash` on a publish card,
+which it recomputes from a frozen copy of the build. Publish deploys only that
+frozen copy, and every gate is checked again by code before a build or a
+publish step runs.
 
 If a step fails, still do 5 and 6: record what happened and write `problem`
 or `progress`.
@@ -53,6 +72,9 @@ or `progress`.
 | `publish_pending` | `approval`, `cardKind: publish_card`, `decision: approve` | publisher | `install_ready` then `done`, or `done` |
 | `publish_pending` | `approval`, `cardKind: publish_card`, `decision: reject` | publisher | `done` with the version still private |
 | `live` | `new_request` (edit task) | change-request or debugger | `question`, `plan_card`, `progress`, `done` |
+| `live` | `runtime_alert` | debugger | `progress`, `plan_card` or `problem` |
+| `publishing`, `live` | `install_result` with `ok: false` | publisher | `problem` with code `platform_error` |
+| `publishing`, `live` | `install_result` with `ok: true` | none | no message; save memory only |
 | any | `cancel` | none | no message; save memory only |
 | any | `pause` | none | no message; save memory only |
 
@@ -73,6 +95,14 @@ The A2A server sets the task state from the message (`taskStateAfter` in
 | `done` | `completed` | closes the task |
 | `problem` with `retrying: true` | `working` | retries |
 | `problem` with `retrying: false` | `failed` | closes the task |
+
+Every `problem` carries a `code`: `out_of_scope` (refuse or redirect),
+`needs_info`, `build_failed`, `test_failed`, `platform_error`,
+`budget_exceeded`, `timeout`, `canceled` or `internal`. It may carry
+`options`, 2 to 5 `{id, label}` next steps shaped like a question's options,
+for Arya to offer the merchant. The task state still follows `retrying`.
+Never set `limit`: the backend alone adds `limit: "budget"` when a task hits
+its spending, step or time limit, and the task then waits for `continue`.
 
 Only one question or card is open at a time; the server refuses a second one.
 `install_ready` is accepted only after an approved `publish_card` for that
@@ -109,12 +139,16 @@ Auto-continue is capped: at most 20 chained turns per task
 `contract/src/hash.ts`, re-exported by `hash.ts`:
 
 - `canonicalJson`: keys sorted, no whitespace, `undefined` keys dropped.
-- `planHash(card)` = sha256 hex of `canonicalJson({shopperSees,
-  merchantControls, storeData: {reads, changes}, wontDo})`, the fields the
-  merchant sees on the card. The A2A server recomputes it and refuses a
+- `planHash(card)` = sha256 hex of `canonicalJson({title, shopperSees,
+  merchantControls, storeData: {reads, changes}, wontDo, acceptance: [{id,
+  text}], scopes})`, everything the merchant sees on the card, including the
+  acceptance items `AC1..ACn` and the Ratio scopes the app may use. The
+  merchant approves exactly what the app may do. The A2A server recomputes it and refuses a
   `plan_card` whose `planHash` does not match.
 - `versionHash` = sha256 hex of `canonicalJson({planHash, version,
-  manifestSha256, bundleSha256})`.
+  manifestSha256, bundleSha256})`. Versions are semver `MAJOR.MINOR.PATCH`
+  everywhere: the publish card, `STATE.liveVersion`, `STATE.draftVersion`,
+  CHANGELOG entries and the release folder `releases/<semver>/`.
 - The dashboard signs `ratio-builder-approval/v1\n<cardId>\n<hash>\n<decision>\n<storeId>\n<signedAt>`
   (`approvalMessage`).
 
@@ -134,5 +168,5 @@ node protocol/hash.ts plan examples/plan_card.json
 | `CHANGELOG.md` | backend `recordRelease` after publish | change-request, debugger |
 
 Files here: `messages.schema.json`, `turn-input.schema.json`,
-`state.schema.json`, `state.md`, `examples/` (one valid message per kind),
+`state.schema.json`, `backend-events.schema.json`, `state.md`, `examples/` (one valid message per kind),
 `hash.ts`.

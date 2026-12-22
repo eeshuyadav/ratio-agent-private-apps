@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createLocalJWKSet, createRemoteJWKSet, decodeProtectedHeader, jwtVerify, type JWTVerifyGetKey } from 'jose';
+import { isSafeId } from '../../contract/src/index.ts';
 import { A2aError, fail } from './errors.ts';
 import type { Repository } from './store.ts';
 import type { Principal } from './types.ts';
@@ -148,8 +149,8 @@ export class TokenIssuer {
     const store = claims[`${this.claimPrefix}_store`];
     const user = claims[`${this.claimPrefix}_user`];
     const mid = claims[`${this.claimPrefix}_mid`];
-    if (typeof store !== 'string' || !SUBJECT.test(store) || typeof user !== 'string' || !SUBJECT.test(user)) throw new OAuthError('invalid_scope', 400);
-    if (mid !== undefined && (typeof mid !== 'string' || !SUBJECT.test(mid))) throw new OAuthError('invalid_grant', 400);
+    if (!isSafeId(store) || typeof user !== 'string' || !SUBJECT.test(user)) throw new OAuthError('invalid_scope', 400);
+    if (mid !== undefined && !isSafeId(mid)) throw new OAuthError('invalid_grant', 400);
 
     const accessToken = `bat_${randomBytes(32).toString('base64url')}`;
     await this.repo.putToken(sha(accessToken), {
@@ -209,9 +210,9 @@ export class TokenIssuer {
     if (!Number.isInteger(iat) || !Number.isInteger(exp)) fail('unauthorized');
     if ((exp as number) <= (iat as number) || (exp as number) - (iat as number) > SERVICE_JWT_MAX_LIFETIME_S || (iat as number) > nowS + SERVICE_JWT_SKEW_S) fail('unauthorized');
     if (typeof jti !== 'string' || !JTI.test(jti)) fail('unauthorized');
-    if (typeof sub !== 'string' || !SUBJECT.test(sub)) fail('unauthorized');
-    if (store !== undefined && (typeof store !== 'string' || !SUBJECT.test(store))) fail('unauthorized');
-    if (mid !== undefined && (typeof mid !== 'string' || !SUBJECT.test(mid))) fail('unauthorized');
+    if (!isSafeId(sub)) fail('unauthorized');
+    if (store !== undefined && !isSafeId(store)) fail('unauthorized');
+    if (mid !== undefined && !isSafeId(mid)) fail('unauthorized');
     if (sub !== store && sub !== mid) fail('unauthorized');
     let scopes = [...c.scopes];
     if (claims.scope !== undefined) {

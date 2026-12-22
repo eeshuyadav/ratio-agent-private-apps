@@ -1,0 +1,14 @@
+{
+  "kind": "runtime_alert",
+  "alertId": "alert-0001",
+  "appId": "app_7f3a9c",
+  "version": "1.0.0",
+  "severity": "warning",
+  "code": "handler_errors",
+  "message": "saveSettings failed 12 times in the last 5 minutes",
+  "at": "2026-12-23T10:00:00.000Z",
+  "details": {
+    "handler": "saveSettings",
+    "count": 12
+  }
+}

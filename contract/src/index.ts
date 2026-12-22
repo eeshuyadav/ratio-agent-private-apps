@@ -1,3 +1,4 @@
+export * from './events.ts';
 export * from './hash.ts';
 export * from './ids.ts';
 export * from './jsonschema.ts';

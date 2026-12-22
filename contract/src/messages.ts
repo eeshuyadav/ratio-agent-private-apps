@@ -1,3 +1,5 @@
+import type { PlanScope } from './ids.ts';
+
 export const LIMITS = {
   inputText: 4000,
   storeFactsBytes: 8 * 1024,
@@ -13,6 +15,9 @@ export const LIMITS = {
   screenshotsMax: 10,
   url: 2000,
   summary: 1000,
+  planTitle: 120,
+  acceptanceMax: 20,
+  scopesMax: 20,
 } as const;
 
 export interface Option {
@@ -30,11 +35,19 @@ export interface Question {
   readonly why: string;
 }
 
+export interface AcceptanceItem {
+  readonly id: string;
+  readonly text: string;
+}
+
 export interface PlanCardContent {
+  readonly title: string;
   readonly shopperSees: readonly string[];
   readonly merchantControls: readonly string[];
   readonly storeData: { readonly reads: readonly string[]; readonly changes: readonly string[] };
   readonly wontDo: readonly string[];
+  readonly acceptance: readonly AcceptanceItem[];
+  readonly scopes: readonly PlanScope[];
 }
 
 export interface PlanCard extends PlanCardContent {
@@ -90,12 +103,17 @@ export interface Done {
   readonly version: string | null;
 }
 
+export const PROBLEM_CODES = ['out_of_scope', 'needs_info', 'build_failed', 'test_failed', 'platform_error', 'budget_exceeded', 'timeout', 'canceled', 'internal'] as const;
+export type ProblemCode = (typeof PROBLEM_CODES)[number];
+
 export interface Problem {
   readonly kind: 'problem';
+  readonly code: ProblemCode;
   readonly what: string;
   readonly next: string;
   readonly retrying: boolean;
   readonly limit?: 'budget';
+  readonly options?: readonly Option[];
 }
 
 export type BuilderOutput = Question | PlanCard | Progress | Preview | TestReport | PublishCard | InstallReady | Done | Problem;

@@ -17,7 +17,7 @@ import { approvalMessage as kitApprovalMessage, planHash as kitPlanHash, version
 import { FsStorage } from '../../builder-memory/src/fsStorage.ts';
 import { BuilderMemory } from '../../builder-memory/src/memory.ts';
 import { validateState } from '../../builder-memory/src/schema.ts';
-import { type BuilderOutput, type PlanCard, type Schema, toTurnInput, type TurnInput, validate } from '../src/index.ts';
+import { compareSemver, type BuilderOutput, type PlanCard, type Schema, toTurnInput, type TurnInput, validate, validateBackendEvent } from '../src/index.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
@@ -31,6 +31,7 @@ const dir = (p: string) =>
 const messages = json(path.join(root, 'schema/messages.schema.json')) as Schema;
 const stateSchema = json(path.join(root, 'schema/state.schema.json')) as Schema;
 const turnSchema = json(path.join(root, 'schema/turn-input.schema.json')) as Schema;
+const eventSchema = json(path.join(root, 'schema/backend-events.schema.json')) as Schema;
 const asOutput = (v: unknown) => validate(messages, v, { $ref: '#/$defs/BuilderOutput' });
 const asInput = (v: unknown) => validate(messages, v, { $ref: '#/$defs/AryaInput' });
 
@@ -91,8 +92,41 @@ for (const { name, value } of dir(path.join(repo, 'builder-kit/protocol/examples
   });
 }
 
+for (const { name, value } of dir(path.join(root, 'examples/events'))) {
+  test(`backend event example ${name} passes the events schema, the validator and the turn input schema`, () => {
+    assert.deepEqual(validate(eventSchema, value), []);
+    assert.deepEqual(validateBackendEvent(value), value);
+    const turn = toTurnInput(value, { taskId: 'task_1', turnId: 'turn-1', appId: value.appId, merchant: { storeId: STORE, mid: null, userId: USER }, intent: 'app.edit', publishedVersion: value.version });
+    assert.deepEqual(validate(turnSchema, turn), []);
+  });
+}
+
+for (const { name, value } of dir(path.join(root, 'examples/events/invalid'))) {
+  test(`invalid backend event ${name} is refused by the events schema and the validator`, () => {
+    assert.notDeepEqual(validate(eventSchema, value), []);
+    assert.throws(() => validateBackendEvent(value));
+  });
+}
+
+test('backend events are not A2A messages', () => {
+  for (const { value } of dir(path.join(root, 'examples/events'))) {
+    assert.notDeepEqual(asOutput(value), []);
+    assert.notDeepEqual(asInput(value), []);
+    assert.throws(() => validateOutput(value));
+  }
+});
+
+test('compareSemver orders numerically and refuses non-semver', () => {
+  assert.equal(compareSemver('1.10.0', '1.9.9'), 1);
+  assert.equal(compareSemver('1.0.0', '1.0.0'), 0);
+  assert.equal(compareSemver('0.9.0', '1.0.0'), -1);
+  assert.deepEqual(['1.10.0', '1.2.0', '0.1.0', '1.2.10'].sort(compareSemver), ['0.1.0', '1.2.0', '1.2.10', '1.10.0']);
+  assert.throws(() => compareSemver('v1', '1.0.0'));
+  assert.throws(() => compareSemver('01.0.0', '1.0.0'));
+});
+
 test('the kit schema copies are byte-identical to contract/schema', () => {
-  for (const f of ['messages.schema.json', 'turn-input.schema.json', 'state.schema.json']) {
+  for (const f of ['messages.schema.json', 'turn-input.schema.json', 'state.schema.json', 'backend-events.schema.json']) {
     assert.equal(readFileSync(path.join(repo, 'builder-kit/protocol', f), 'utf8'), readFileSync(path.join(root, 'schema', f), 'utf8'), f);
   }
 });

@@ -1,6 +1,17 @@
 {
   "kind": "problem",
+  "code": "out_of_scope",
   "what": "Apps can't store card details; that has to stay with the payment provider.",
   "next": "I can add a reminder on the order page to save a card with the payment provider instead.",
-  "retrying": false
+  "retrying": false,
+  "options": [
+    {
+      "id": "reminder",
+      "label": "Add the reminder instead"
+    },
+    {
+      "id": "stop",
+      "label": "Stop here"
+    }
+  ]
 }

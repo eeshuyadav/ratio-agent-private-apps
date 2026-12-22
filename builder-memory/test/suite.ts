@@ -40,16 +40,18 @@ export function memorySuite(backend: string, makeStorage: () => Promise<MemorySt
       const { mem, appId, storage, c } = await setup();
       await storage.put(`apps/${appId}/draft/src/popup.tsx`, 'x', {});
       await storage.put(`apps/${appId}/draft/manifest.json`, '{}', {});
+      await storage.put(`apps/${appId}/releases/1.10.0/bundle.zip`, 'z', {});
+      await storage.put(`apps/${appId}/releases/1.2.0/bundle.zip`, 'z', {});
       await storage.put(`apps/${appId}/releases/v1/bundle.zip`, 'z', {});
       const b1 = await mem.beginTurn(appId, 'turn-1');
       assert.equal(b1.kitVersion, '1.4.0');
       assert.deepEqual(b1.draftFiles, ['manifest.json', 'src/popup.tsx']);
-      assert.deepEqual(b1.releases, [1]);
+      assert.deepEqual(b1.releases, ['1.2.0', '1.10.0']);
       c.advance(1000);
       const r = await mem.endTurn(appId, 'turn-1', {
         state: {
           phase: 'plan_pending',
-          draftVersion: 2,
+          draftVersion: '1.1.0',
           merchant: { mid: 'mid-42' },
           openQuestion: { id: 'q1', text: 'Show on mobile too?', options: [{ id: 'yes', label: 'Yes' }, { id: 'no', label: 'No' }], askedAt: c.now().toISOString() },
         },
@@ -63,7 +65,7 @@ export function memorySuite(backend: string, makeStorage: () => Promise<MemorySt
       c.advance(1000);
       const b2 = await mem.beginTurn(appId, 'turn-2');
       assert.equal(b2.state.phase, 'plan_pending');
-      assert.equal(b2.state.draftVersion, 2);
+      assert.equal(b2.state.draftVersion, '1.1.0');
       assert.equal(b2.state.merchant.mid, 'mid-42');
       assert.equal(b2.state.lastTurnId, 'turn-1');
       assert.equal(b2.state.openQuestion?.id, 'q1');
@@ -75,9 +77,10 @@ export function memorySuite(backend: string, makeStorage: () => Promise<MemorySt
       assert.match(b2.prompt.markdown, /After 5 seconds, only on product pages/);
       assert.match(b2.prompt.markdown, /Waiting on the merchant/);
       assert.match(b2.prompt.markdown, /^<app_memory app=".*" kit="1.4.0">/);
-      await mem.endTurn(appId, 'turn-2', { changelog: { version: 1, summary: 'popup waits 5 s' } });
+      await mem.endTurn(appId, 'turn-2', { changelog: { version: '1.0.0', summary: 'popup waits 5 s' } });
       const b3 = await mem.beginTurn(appId, 'turn-3');
       assert.equal(b3.changelog[0].summary, 'popup waits 5 s');
+      assert.match(b3.prompt.markdown, /- 1\.0\.0 \(\d{4}-\d{2}-\d{2}\): popup waits 5 s/);
       await mem.abortTurn(appId, 'turn-3');
     });
 
@@ -91,7 +94,7 @@ export function memorySuite(backend: string, makeStorage: () => Promise<MemorySt
         conversationSummary: `OLD-CONVO ${'chatter '.repeat(600)} NEW-CONVO`,
         prd: 'PRD '.repeat(1500),
       });
-      for (let v = 1; v <= 20; v++) await mem.recordRelease(appId, v, `release number ${v}`);
+      for (let v = 1; v <= 20; v++) await mem.recordRelease(appId, `1.${v}.0`, `release number ${v}`);
       const b = await mem.beginTurn(appId, 't-check');
       assert.ok(b.prompt.chars <= 6000, `prompt is ${b.prompt.chars} chars`);
       assert.equal(b.prompt.chars, b.prompt.markdown.length);
@@ -105,7 +108,7 @@ export function memorySuite(backend: string, makeStorage: () => Promise<MemorySt
       for (const s of ['changelog', 'draftFiles', 'conversation', 'decisions', 'prd']) assert.ok(sections.includes(s as never), `${s} trimmed`);
       const dec = b.prompt.trimmed.find((t) => t.section === 'decisions');
       assert.ok(dec && dec.kept >= 1 && dec.total === 30);
-      assert.match(b.prompt.markdown, /v20/);
+      assert.match(b.prompt.markdown, /1\.20\.0/);
 
       const roomy = await mem.beginTurn(appId, 't-check', { budgetChars: 200_000 });
       assert.deepEqual(roomy.prompt.trimmed, []);
@@ -208,8 +211,8 @@ export function memorySuite(backend: string, makeStorage: () => Promise<MemorySt
         await mem.endTurn(appId, `t${i}`, { decisions: [{ question: `Q${i}?`, answer: `A${i}`, reason: 'r' }] });
       }
       await mem.recordDecision(appId, 'helper-1', { question: 'Q4?', answer: 'A4', reason: 'r' });
-      await mem.recordRelease(appId, 1, 'first release');
-      await mem.recordRelease(appId, 2, 'popup waits 10 s');
+      await mem.recordRelease(appId, '1.0.0', 'first release');
+      await mem.recordRelease(appId, '1.0.1', 'popup waits 10 s');
 
       await mem.beginTurn(appId, 't-conflict');
       await mem.recordDecision(appId, 'outsider', { question: 'Q5?', answer: 'A5', reason: 'r' }).catch(() => undefined);
@@ -221,17 +224,17 @@ export function memorySuite(backend: string, makeStorage: () => Promise<MemorySt
       await storage.put(decKey, cur!.body, {});
       const all = await mem.readAll(appId);
       assert.deepEqual(all.decisions.map((d) => d.answer), ['A1', 'A2', 'A3', 'A4']);
-      assert.deepEqual(all.changelog.map((c) => c.version), [1, 2]);
+      assert.deepEqual(all.changelog.map((c) => c.version), ['1.0.0', '1.0.1']);
 
       await mem.beginTurn(appId, 't-dup');
       await assert.rejects(mem.endTurn(appId, 't-dup', { decisions: [{ id: 'D1', question: 'Q1?', answer: 'changed', reason: 'r' }] }), code('append_only_violation'));
-      await assert.rejects(mem.endTurn(appId, 't-dup', { changelog: { version: 2, summary: 'rewritten' } }), code('append_only_violation'));
-      const r = await mem.endTurn(appId, 't-dup', { changelog: { version: 1, summary: 'first release' }, decisions: [{ id: 'D1', question: 'Q1?', answer: 'A1', reason: 'r' }, { question: 'Q7?', answer: 'A7', reason: 'r' }] });
+      await assert.rejects(mem.endTurn(appId, 't-dup', { changelog: { version: '1.0.1', summary: 'rewritten' } }), code('append_only_violation'));
+      const r = await mem.endTurn(appId, 't-dup', { changelog: { version: '1.0.0', summary: 'first release' }, decisions: [{ id: 'D1', question: 'Q1?', answer: 'A1', reason: 'r' }, { question: 'Q7?', answer: 'A7', reason: 'r' }] });
       assert.deepEqual(r.decisionIds, ['D1', 'D5']);
       assert.deepEqual(r.written, ['decisions', 'state']);
       const final = await mem.readAll(appId);
       assert.deepEqual(final.decisions.map((d) => d.id), ['D1', 'D2', 'D3', 'D4', 'D5']);
-      await assert.rejects(mem.recordRelease(appId, 2, 'again'), code('invalid_input'));
+      await assert.rejects(mem.recordRelease(appId, '1.0.1', 'again'), code('invalid_input'));
     });
 
     test('bad appIds and path traversal are rejected', async () => {
@@ -272,9 +275,9 @@ export function memorySuite(backend: string, makeStorage: () => Promise<MemorySt
       await assert.rejects(mem.endTurn(appId, 't1', { state: { phase: 'shipping' as never } }), code('invalid_input'));
       await assert.rejects(mem.endTurn(appId, 't1', { state: { phase: 'paused' as never } }), code('invalid_input'));
       await assert.rejects(mem.endTurn(appId, 't1', { state: { kitVersion: '2.0.0' } as never }), code('invalid_input'));
-      await assert.rejects(mem.endTurn(appId, 't1', { state: { liveVersion: -1 } }), code('invalid_input'));
+      await assert.rejects(mem.endTurn(appId, 't1', { state: { liveVersion: 3 as never } }), code('invalid_input'));
       await assert.rejects(mem.endTurn(appId, 't1', { decisions: [{ question: '', answer: 'a', reason: 'r' }] }), code('invalid_input'));
-      await assert.rejects(mem.endTurn(appId, 't1', { changelog: { version: 1, summary: 'two\nlines' } }), code('invalid_input'));
+      await assert.rejects(mem.endTurn(appId, 't1', { changelog: { version: '1.0.0', summary: 'two\nlines' } }), code('invalid_input'));
       await assert.rejects(mem.endTurn(appId, 't1', { bogus: 1 } as never), code('invalid_input'));
       await assert.rejects(mem.endTurn(appId, 't1', { plan: 'x'.repeat(20_000) }), code('too_large'));
       await assert.rejects(mem.endTurn(appId, 't1', { state: { work: { plan: { approvedHash: 'a'.repeat(64) } } as never } }), code('invalid_input'));
@@ -356,14 +359,18 @@ export function memorySuite(backend: string, makeStorage: () => Promise<MemorySt
     test('recordRelease moves the app live and appends to the changelog', async () => {
       const { mem, appId } = await setup();
       await mem.beginTurn(appId, 't1');
-      await mem.endTurn(appId, 't1', { state: { phase: 'publish_pending', draftVersion: 3 } });
-      const st = await mem.recordRelease(appId, 3, 'popup waits 10 s');
+      await mem.endTurn(appId, 't1', { state: { phase: 'publish_pending', draftVersion: '1.3.0' } });
+      const st = await mem.recordRelease(appId, '1.3.0', 'popup waits 10 s');
       assert.equal(st.phase, 'live');
-      assert.equal(st.liveVersion, 3);
+      assert.equal(st.liveVersion, '1.3.0');
       assert.equal(st.draftVersion, null);
       const all = await mem.readAll(appId);
-      assert.deepEqual(all.changelog.map((c) => [c.version, c.summary]), [[3, 'popup waits 10 s']]);
-      await assert.rejects(mem.recordRelease(appId, 2, 'older'), code('invalid_input'));
+      assert.deepEqual(all.changelog.map((c) => [c.version, c.summary]), [['1.3.0', 'popup waits 10 s']]);
+      await assert.rejects(mem.recordRelease(appId, '1.2.9', 'older'), code('invalid_input'));
+      await assert.rejects(mem.recordRelease(appId, '1.3.0', 'same'), code('invalid_input'));
+      await assert.rejects(mem.recordRelease(appId, '4', 'not semver'), code('invalid_input'));
+      const next = await mem.recordRelease(appId, '1.10.0', 'numeric not lexical order');
+      assert.equal(next.liveVersion, '1.10.0');
     });
   });
 }

@@ -18,10 +18,10 @@ s3://<bucket>/apps/{appId}/
     PLAN.md              approved plan, in the merchant's words
     PRD.md               technical spec
     DECISIONS.md         every answer and why (append-only)
-    CHANGELOG.md         "v3 (2026-12-01): popup waits 10 s" (append-only)
+    CHANGELOG.md         "1.2.0 (2026-12-01): popup waits 10 s" (append-only)
     conversation.md      rolling summary of past chats, not the transcript
     LEASE.json           single-writer lease (holder turn, expiry, ETags read at turn start)
-  releases/vN/           frozen releases (read-only, listed in the context)
+  releases/<semver>/     frozen releases, e.g. releases/1.2.0/ (read-only, listed in the context)
 ```
 
 The local backend uses the same keys under a directory (`BUILDER_MEMORY_DIR`, default `data/builder-memory`).
@@ -37,7 +37,7 @@ The local backend uses the same keys under a directory (`BUILDER_MEMORY_DIR`, de
   "phase": "live",
   "pausedFrom": null,
   "merchant": { "storeId": "store-1", "mid": "mid-42" },
-  "liveVersion": 3,
+  "liveVersion": "1.2.0",
   "draftVersion": null,
   "openQuestion": null,
   "kitVersion": "1.4.0",
@@ -60,7 +60,7 @@ The local backend uses the same keys under a directory (`BUILDER_MEMORY_DIR`, de
 - `schemaVersion` must be `1`. A future version is rejected rather than guessed at.
 - Unknown fields are rejected.
 - `openQuestion` is `{ id, text, options: [{ id, label }] (2 to 5, as in the A2A question), askedAt }` or `null`.
-- `liveVersion` and `draftVersion` are release numbers (`releases/vN/`). The version the merchant sees on the publish card is the semver string in `work.release.version`.
+- `liveVersion` and `draftVersion` are semver strings `MAJOR.MINOR.PATCH` or `null`, the same version the merchant sees on the publish card (`work.release.version`) and the name of the release folder (`releases/<semver>/`).
 - `work` holds the builder kit's working state: `mode` (`new`, `change`, `debug`), the plan gate (`cardId`, `hash`, `approvedHash`), the release gate (`cardId`, `version`, `hash`, `approvedHash`, `testsPassed`), up to 20 build `slices`, and `attempts` (`turns`, `fix` per check). Hashes are sha256 hex from `contract/src/hash.ts`. A gate is open when `approvedHash` equals `hash`.
 - `pausedFrom` is set only while `phase` is `paused`, so `resume` can restore it.
 - Ids (`storeId`, `mid`, A2A ids, turn ids) are `A-Z a-z 0-9 . _ : -`, at most 128 chars.
@@ -83,11 +83,11 @@ Fields: `id` (auto `D1`, `D2`, ... when omitted), `question`, `answer` (verbatim
 ### CHANGELOG.md
 
 ```
-- v3 (2026-12-01): popup waits 10 s
-<!-- entry {"version":3,"summary":"popup waits 10 s","at":"2026-12-01T10:00:00.000Z"} -->
+- 1.2.0 (2026-12-01): popup waits 10 s
+<!-- entry {"version":"1.2.0","summary":"popup waits 10 s","at":"2026-12-01T10:00:00.000Z"} -->
 ```
 
-Fields: `version` (positive integer, strictly increasing), `summary` (one line, at most 200 chars, merchant words), `at`.
+Fields: `version` (semver `MAJOR.MINOR.PATCH`, strictly increasing in semver order, so `1.10.0` is newer than `1.9.0`), `summary` (one line, at most 200 chars, merchant words), `at`.
 
 ### Size caps
 
@@ -161,7 +161,7 @@ A `conflict` releases the lease: the backend should start a new turn and redo th
 | `renewLease(appId, turnId)` | Extends the lease for long turns. Call it every few minutes. |
 | `recordDecision(appId, turnId, decision)` | Appends one decision. Works inside the open turn with the same `turnId`, or takes its own short lease. |
 | `recordApproval(appId, turnId, gate, { hash, verified, decision })` | Opens the `plan` or `publish` gate: sets `approvedHash`. Refuses unless `verified` is `true`, `decision` is `approve` and `hash` is the current gate hash; the publish gate also needs `testsPassed` and an approved plan. Call it with the A2A `approval` event. |
-| `recordRelease(appId, version, summary, { turnId? })` | Appends to CHANGELOG, sets `liveVersion`, `phase: live`, clears the open question and a draft version that is now released. The version must be newer than the live one. |
+| `recordRelease(appId, version: string, summary, { turnId? })` | Appends to CHANGELOG, sets `liveVersion`, `phase: live`, clears the open question and a draft version that is now released. The version must be newer than the live one. |
 | `pause(appId, { reason?, turnId? })` / `resume(appId, { turnId? })` | `paused` with `pausedFrom`, and back. A reason is recorded as a decision. A paused app refuses phase changes until resumed. |
 | `upgradeKit(appId, turnId, kitVersion, reason)` | The only way to change the pinned kit. Records a decision. |
 | `readAll(appId)` | Reads memory without a lease (for dashboards and support). |
@@ -240,7 +240,7 @@ Tested locally:
 ## S3 bucket settings for production
 
 - Versioning on. Every overwrite of a memory file keeps the previous version, so a bad turn can be rolled back and append-only files can be audited.
-- Object Lock on the bucket (it must be enabled at creation), with a default retention applied to `releases/` only, in governance or compliance mode. Memory files under `.builder/` must stay overwritable. Because default retention is bucket-wide, either put releases in a separate locked bucket, or set retention per object on upload of `releases/vN/*`.
+- Object Lock on the bucket (it must be enabled at creation), with a default retention applied to `releases/` only, in governance or compliance mode. Memory files under `.builder/` must stay overwritable. Because default retention is bucket-wide, either put releases in a separate locked bucket, or set retention per object on upload of `releases/<semver>/*`.
 - Block all public access, SSE-KMS encryption, TLS only (`aws:SecureTransport`).
 - A lifecycle rule that expires noncurrent versions of `.builder/LEASE.json` after a day, and of other `.builder/` files after 90 days.
 - Least-privilege IAM, limited to the control plane role:

@@ -393,7 +393,7 @@ class BudgetBackend implements BuilderBackend {
     this.calls.push(input.kind);
     if (input.kind === 'new_request') {
       await ctx.emit({ kind: 'progress', text: 'Building the app' });
-      await ctx.emit({ kind: 'problem', what: 'I hit my limit for this task. The banner is built, tests are not run yet.', next: 'Say continue to keep going.', retrying: false, limit: 'budget' });
+      await ctx.emit({ kind: 'problem', code: 'budget_exceeded', what: 'I hit my limit for this task. The banner is built, tests are not run yet.', next: 'Say continue to keep going.', retrying: false, limit: 'budget' });
     } else if (input.kind === 'continue') {
       await ctx.emit({ kind: 'done', summary: 'Finished after continuing.', changes: ['Ran the tests'], version: null });
     }
@@ -418,8 +418,9 @@ test('budget limit pauses the task waiting for continue instead of failing it', 
     const done = await waitJwt(s, id, waiting);
     assert.equal(done.status.state, 'TASK_STATE_COMPLETED');
     assert.deepEqual(backend.calls, ['new_request', 'continue']);
-    assert.throws(() => validateOutput({ kind: 'problem', what: 'x', next: 'y', retrying: true, limit: 'budget' }), /retrying/);
-    assert.throws(() => validateOutput({ kind: 'problem', what: 'x', next: 'y', retrying: false, limit: 'time' }), /limit/);
+    assert.throws(() => validateOutput({ kind: 'problem', code: 'budget_exceeded', what: 'x', next: 'y', retrying: true, limit: 'budget' }), /retrying/);
+    assert.throws(() => validateOutput({ kind: 'problem', code: 'budget_exceeded', what: 'x', next: 'y', retrying: false, limit: 'time' }), /limit/);
+    assert.throws(() => validateOutput({ kind: 'problem', code: 'timeout', what: 'x', next: 'y', retrying: false, limit: 'budget' }), /budget_exceeded/);
   } finally {
     await s.close();
   }

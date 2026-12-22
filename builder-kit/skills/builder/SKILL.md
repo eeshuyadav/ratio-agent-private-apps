@@ -5,7 +5,7 @@ description: Builds the approved app one slice per turn (handlers, manifest, ent
 
 # builder
 
-## Preconditions (check first; if any fails write `problem`, `retrying: false`)
+## Preconditions (check first; if any fails write `problem`, code `build_failed`, `retrying: false`)
 - `STATE.work.plan.approvedHash == STATE.work.plan.hash`. On the approving
   turn the backend has already called `recordApproval` for the event
   (`kind: "approval"`, `cardKind: "plan_card"`, `decision: "approve"`,
@@ -39,8 +39,9 @@ On the approving turn set `phase: "building"`.
 - More slices left: `progress` with one line: what is done and what is next.
 - Last slice done and installed on the sandbox store: `preview` with the
   sandbox `url` and `expiresAt`.
-- 3 failed fixes: `problem` with `retrying: false`, `what` = what does not
-  work, `next` = the choices (try another approach, change the plan, stop).
+- 3 failed fixes: `problem` with code `build_failed`, `retrying: false`,
+  `what` = what does not work, `next` = the choices, and the same choices as
+  `options` (`another-approach`, `change-plan`, `stop`).
 
 ## Exit criteria
 - Checks pass (no blocking findings) after every slice.

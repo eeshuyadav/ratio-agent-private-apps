@@ -1,6 +1,6 @@
-import { CONTRACT_VERSION, HASH_HEX, ISO_UTC, LIMITS, OUT_ID, planHash, SEMVER, WIRE_ID } from '../../contract/src/index.ts';
+import { ACCEPTANCE_ID, CONTRACT_VERSION, HASH_HEX, isSafeId, ISO_UTC, LIMITS, OUT_ID, PLAN_SCOPE, type PlanScope, planHash, PROBLEM_CODES, type ProblemCode, SEMVER, WIRE_ID } from '../../contract/src/index.ts';
 import { fail } from './errors.ts';
-import type { Artifact, AryaInput, BuilderOutput, Message, Option, Part, TestItem } from './types.ts';
+import type { AcceptanceItem, Artifact, AryaInput, BuilderOutput, Message, Option, Part, TestItem } from './types.ts';
 
 export { CONTRACT_VERSION };
 export const TEXT_MAX = LIMITS.inputText;
@@ -17,6 +17,11 @@ function onlyKeys(o: Rec, allowed: readonly string[], where: string): void {
 
 function id(v: unknown, name: string): string {
   if (typeof v !== 'string' || !ID.test(v)) fail('invalid_request', { detail: `${name} must be a printable id of 1 to 128 characters` });
+  return v as string;
+}
+
+function safeId(v: unknown, name: string): string {
+  if (!isSafeId(v)) fail('invalid_request', { detail: `${name} must be an id of A-Za-z0-9._:- up to 128 characters` });
   return v as string;
 }
 
@@ -61,8 +66,8 @@ function parseMeta(v: unknown, key: string): ProviderMeta {
   onlyKeys(actor, ['userId'], 'actor');
   if (typeof meta.channel !== 'string' || !/^[a-z][a-z0-9_]{0,31}$/.test(meta.channel)) fail('invalid_request', { detail: 'channel is required' });
   return {
-    storeId: id(meta.storeId, 'storeId'),
-    mid: meta.mid === undefined ? null : id(meta.mid, 'mid'),
+    storeId: safeId(meta.storeId, 'storeId'),
+    mid: meta.mid === undefined ? null : safeId(meta.mid, 'mid'),
     userId: id(actor.userId, 'actor.userId'),
     channel: meta.channel as string,
     chatRef: meta.chatRef === undefined ? null : id(meta.chatRef, 'chatRef'),
@@ -199,16 +204,52 @@ function httpsOrLocal(v: unknown, name: string): string {
   return s;
 }
 
+function options(v: unknown, where: string): Option[] {
+  if (!Array.isArray(v) || v.length < LIMITS.optionsMin || v.length > LIMITS.optionsMax) throw new Error(`${where} needs ${LIMITS.optionsMin} to ${LIMITS.optionsMax} options`);
+  const seen = new Set<string>();
+  return (v as unknown[]).map((x, i) => {
+    if (!isRec(x)) throw new Error(`${where}[${i}] must be an object`);
+    strictKeys(x, ['id', 'label'], `${where}[${i}]`);
+    const oid = outId(x.id, `${where}[${i}].id`);
+    if (seen.has(oid)) throw new Error('option ids must be unique');
+    seen.add(oid);
+    return { id: oid, label: short(x.label, `${where}[${i}].label`, LIMITS.optionLabel) };
+  });
+}
+
+function acceptance(v: unknown): AcceptanceItem[] {
+  if (!Array.isArray(v) || v.length < 1 || v.length > LIMITS.acceptanceMax) throw new Error(`acceptance must be a list of 1 to ${LIMITS.acceptanceMax} items`);
+  const seen = new Set<string>();
+  return (v as unknown[]).map((x, i) => {
+    if (!isRec(x)) throw new Error(`acceptance[${i}] must be an object`);
+    strictKeys(x, ['id', 'text'], `acceptance[${i}]`);
+    if (typeof x.id !== 'string' || !ACCEPTANCE_ID.test(x.id)) throw new Error(`acceptance[${i}].id must look like AC1`);
+    if (seen.has(x.id)) throw new Error('acceptance ids must be unique');
+    seen.add(x.id);
+    return { id: x.id, text: short(x.text, `acceptance[${i}].text`) };
+  });
+}
+
+function scopes(v: unknown): PlanScope[] {
+  if (!Array.isArray(v) || v.length > LIMITS.scopesMax) throw new Error(`scopes must be a list of at most ${LIMITS.scopesMax} items`);
+  const out = (v as unknown[]).map((x, i) => {
+    if (typeof x !== 'string' || !PLAN_SCOPE.test(x)) throw new Error(`scopes[${i}] must look like read_orders or write_discounts`);
+    return x as PlanScope;
+  });
+  if (new Set(out).size !== out.length) throw new Error('scopes must be unique');
+  return out;
+}
+
 const OUTPUT_KEYS: Record<string, readonly string[]> = {
   question: ['kind', 'questionId', 'text', 'options', 'allowFreeText', 'multiSelect', 'why'],
-  plan_card: ['kind', 'cardId', 'planHash', 'shopperSees', 'merchantControls', 'storeData', 'wontDo'],
+  plan_card: ['kind', 'cardId', 'planHash', 'title', 'shopperSees', 'merchantControls', 'storeData', 'wontDo', 'acceptance', 'scopes'],
   progress: ['kind', 'text'],
   preview: ['kind', 'url', 'expiresAt'],
   test_report: ['kind', 'passed', 'items'],
   publish_card: ['kind', 'cardId', 'version', 'versionHash', 'goesLive', 'canAccess'],
   install_ready: ['kind', 'version', 'installUrl'],
   done: ['kind', 'summary', 'changes', 'version'],
-  problem: ['kind', 'what', 'next', 'retrying', 'limit'],
+  problem: ['kind', 'code', 'what', 'next', 'retrying', 'limit', 'options'],
 };
 
 function strictKeys(o: Rec, allowed: readonly string[], where: string): void {
@@ -223,28 +264,22 @@ export function validateOutput(raw: unknown): BuilderOutput {
   strictKeys(o, allowed, String(o.kind));
   switch (o.kind) {
     case 'question': {
-      if (!Array.isArray(o.options) || o.options.length < LIMITS.optionsMin || o.options.length > LIMITS.optionsMax) throw new Error(`a question needs ${LIMITS.optionsMin} to ${LIMITS.optionsMax} options`);
-      const seen = new Set<string>();
-      const options: Option[] = (o.options as unknown[]).map((x, i) => {
-        if (!isRec(x)) throw new Error(`options[${i}] must be an object`);
-        strictKeys(x, ['id', 'label'], `options[${i}]`);
-        const oid = outId(x.id, `options[${i}].id`);
-        if (seen.has(oid)) throw new Error('option ids must be unique');
-        seen.add(oid);
-        return { id: oid, label: short(x.label, `options[${i}].label`, LIMITS.optionLabel) };
-      });
+      const options_ = options(o.options, 'options');
       if (typeof o.allowFreeText !== 'boolean') throw new Error('allowFreeText must be a boolean');
       if (o.multiSelect !== undefined && typeof o.multiSelect !== 'boolean') throw new Error('multiSelect must be a boolean');
-      return { kind: 'question', questionId: outId(o.questionId, 'questionId'), text: short(o.text, 'text', LIMITS.questionText), options, allowFreeText: o.allowFreeText, ...(o.multiSelect === true ? { multiSelect: true } : {}), why: short(o.why, 'why') };
+      return { kind: 'question', questionId: outId(o.questionId, 'questionId'), text: short(o.text, 'text', LIMITS.questionText), options: options_, allowFreeText: o.allowFreeText, ...(o.multiSelect === true ? { multiSelect: true } : {}), why: short(o.why, 'why') };
     }
     case 'plan_card': {
       if (!isRec(o.storeData)) throw new Error('storeData must be an object');
       strictKeys(o.storeData, ['reads', 'changes'], 'storeData');
       const content = {
+        title: short(o.title, 'title', LIMITS.planTitle),
         shopperSees: list(o.shopperSees, 'shopperSees', 1),
         merchantControls: list(o.merchantControls, 'merchantControls'),
         storeData: { reads: list(o.storeData.reads, 'storeData.reads'), changes: list(o.storeData.changes, 'storeData.changes') },
         wontDo: list(o.wontDo, 'wontDo', 1),
+        acceptance: acceptance(o.acceptance),
+        scopes: scopes(o.scopes),
       };
       const claimed = hashOf(o.planHash, 'planHash');
       if (claimed !== planHash(content)) throw new Error('planHash is not the hash of this plan card');
@@ -284,9 +319,19 @@ export function validateOutput(raw: unknown): BuilderOutput {
       return { kind: 'done', summary: short(o.summary, 'summary', LIMITS.summary), changes: list(o.changes, 'changes'), version: o.version === null ? null : semver(o.version, 'version') };
     case 'problem':
       if (typeof o.retrying !== 'boolean') throw new Error('retrying must be a boolean');
+      if (!PROBLEM_CODES.includes(o.code as ProblemCode)) throw new Error(`code must be one of ${PROBLEM_CODES.join(', ')}`);
       if (o.limit !== undefined && o.limit !== 'budget') throw new Error('limit must be budget');
       if (o.limit === 'budget' && o.retrying) throw new Error('a budget limit pauses the task, so retrying must be false');
-      return { kind: 'problem', what: short(o.what, 'what'), next: short(o.next, 'next'), retrying: o.retrying, ...(o.limit === 'budget' ? { limit: 'budget' as const } : {}) };
+      if (o.limit === 'budget' && o.code !== 'budget_exceeded') throw new Error('a budget limit needs code budget_exceeded');
+      return {
+        kind: 'problem',
+        code: o.code as ProblemCode,
+        what: short(o.what, 'what'),
+        next: short(o.next, 'next'),
+        retrying: o.retrying,
+        ...(o.limit === 'budget' ? { limit: 'budget' as const } : {}),
+        ...(o.options === undefined ? {} : { options: options(o.options, 'options') }),
+      };
     default:
       throw new Error('unknown output kind');
   }

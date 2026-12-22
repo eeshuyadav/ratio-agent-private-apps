@@ -87,3 +87,22 @@ test('refuses a missing or wrong A2A-Version header', async () => {
   const r = await rpc(h.url, t, 'ListTasks', {}, { 'a2a-version': '0.3' });
   assert.equal(r.body.error.code, -32009);
 });
+
+test('store and merchant ids use the memory charset A-Za-z0-9._:- in token claims and message metadata', async () => {
+  const aud = `${h.url}/oauth/token`;
+  const store = 'store.with.dots:1';
+  const ok = await tokenRequest(h.url, await assertion(h.arya, aud, h.clock.now, ['app.build', 'app.read'], { store, mid: 'mid:42.a' }));
+  assert.equal(ok.status, 200);
+  const token = String(ok.body.access_token);
+  const sent = await rpc(h.url, token, 'SendMessage', message(data({ kind: 'new_request', text: 'A banner' }), { store, mid: 'mid:42.a' }));
+  assert.equal(sent.status, 200);
+  assert.equal(sent.body.result.task.metadata.builder.storeId, store);
+  for (const bad of ['store/1', 'a..b']) {
+    const r = await tokenRequest(h.url, await assertion(h.arya, aud, h.clock.now, ['app.read'], { store: bad }));
+    assert.deepEqual([r.status, r.body.error], [400, 'invalid_scope'], bad);
+    const m = await tokenRequest(h.url, await assertion(h.arya, aud, h.clock.now, ['app.read'], { mid: bad }));
+    assert.deepEqual([m.status, m.body.error], [400, 'invalid_grant'], bad);
+    const s = await rpc(h.url, token, 'SendMessage', message(data({ kind: 'new_request', text: 'A banner' }), { store: bad }));
+    assert.equal(s.body.error?.data?.code, 'invalid_request', bad);
+  }
+});

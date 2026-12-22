@@ -14,6 +14,7 @@ export const cfg = {
   e2bApiKey: process.env.E2B_API_KEY,
   anthropicKey: process.env.ANTHROPIC_API_KEY,
   claudeOauthToken: process.env.CLAUDE_CODE_OAUTH_TOKEN,
+  builderTokenSecret: process.env.BUILDER_TOKEN_SECRET,
   anthropicBase: (process.env.ANTHROPIC_UPSTREAM ?? 'https://api.anthropic.com').replace(/\/$/, ''),
   llmModel: process.env.LLM_MODEL,
   llmSmallModel: process.env.LLM_SMALL_MODEL ?? process.env.LLM_MODEL,

@@ -12,7 +12,7 @@ export type MemorySnapshot = {
   changelog: ChangelogEntry[];
   conversation: string | null;
   draftFiles: string[];
-  releases: number[];
+  releases: string[];
 };
 
 export type TrimRecord = { section: 'changelog' | 'draftFiles' | 'conversation' | 'decisions' | 'prd' | 'plan' | 'block'; kept: number; total: number; unit: 'entries' | 'files' | 'chars' };
@@ -83,7 +83,7 @@ function render(m: MemorySnapshot, l: Limits): string {
     const shown = m.draftFiles.slice(0, l.files);
     out.push(shown.map((f) => `- ${f}`).join('\n') + (shown.length < m.draftFiles.length ? `\n- ... ${m.draftFiles.length - shown.length} more` : ''));
   } else out.push('(empty)');
-  out.push('### Releases', m.releases.length ? m.releases.map((v) => `v${v}`).join(', ') : '(none)');
+  out.push('### Releases', m.releases.length ? m.releases.join(', ') : '(none)');
   return out.join('\n\n');
 }
 

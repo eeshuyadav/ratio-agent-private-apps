@@ -1,0 +1,8 @@
+{
+  "kind": "problem",
+  "code": "budget_exceeded",
+  "what": "This task reached its spending limit. What has been built so far is saved.",
+  "next": "Reply continue to keep going, or cancel the task to stop here. Nothing new went live.",
+  "retrying": false,
+  "limit": "budget"
+}

@@ -1,0 +1,10 @@
+{
+  "kind": "runtime_alert",
+  "alertId": "alert-2",
+  "appId": "app_7f3a9c",
+  "version": "3",
+  "severity": "info",
+  "code": "other",
+  "message": "m",
+  "at": "2026-12-23T10:00:00.000Z"
+}

@@ -130,10 +130,16 @@ export class ScriptedFakeBackend implements BuilderBackend {
     s.planRound++;
     await this.save(ctx, s);
     const plan = {
+      title: `Home page banner for ${s.audience ?? 'every shopper'}`,
       shopperSees: [`A banner for ${s.audience ?? 'every shopper'} on the home page`],
       merchantControls: ['Banner text', 'Start and end date'],
       storeData: { reads: ['Product titles', 'Collections'], changes: [] as string[] },
       wontDo: ['Change prices', 'Touch checkout', 'Email shoppers'],
+      acceptance: [
+        { id: 'AC1', text: 'The banner shows on the home page for the chosen shoppers' },
+        { id: 'AC2', text: 'Saving new banner text in the admin changes the banner' },
+      ],
+      scopes: ['read_products', 'read_collections'] as const,
     };
     await ctx.memory.write('.builder/PLAN.md', `# Plan ${s.planRound}\n\n${plan.shopperSees.join('\n')}\n`);
     await ctx.emit({ kind: 'progress', text: 'Drafting the plan' });

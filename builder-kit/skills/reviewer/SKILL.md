@@ -26,7 +26,8 @@ allows it): the reviewer reads files, not the builder's reasoning.
    where, fix}]}`.
 5. Failures: set `phase: "building"` and add a fix slice `F<n>` to
    `state.work.slices` listing the failed items. Increment
-   `state.work.attempts.fix.review`; at 3 write `problem`, `retrying: false`.
+   `state.work.attempts.fix.review`; at 3 write `problem`, code `build_failed`,
+   `retrying: false`.
 6. All pass: set `phase: "testing"`.
 
 ## Ends with exactly one message

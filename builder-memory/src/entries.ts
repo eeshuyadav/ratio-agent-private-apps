@@ -33,7 +33,7 @@ export function renderDecision(d: Decision): string {
 }
 
 export function renderChangelog(c: ChangelogEntry): string {
-  return `- v${c.version} (${c.at.slice(0, 10)}): ${c.summary}`;
+  return `- ${c.version} (${c.at.slice(0, 10)}): ${c.summary}`;
 }
 
 export function encodeDecisions(entries: Decision[]): string {

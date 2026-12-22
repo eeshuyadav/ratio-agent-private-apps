@@ -1,0 +1,46 @@
+{
+  "kind": "plan_card",
+  "cardId": "plan-1",
+  "planHash": "acacecc4f601197ff03bc2cebd1b701c1b566dcf7c995ce6d388207cb9d80c9c",
+  "title": "Welcome-back discount for returning shoppers",
+  "shopperSees": [
+    "A note on the cart page: 'Welcome back, 10% off applied'",
+    "The discount at checkout"
+  ],
+  "merchantControls": [
+    "Discount percent (default 10)",
+    "Orders before the discount applies (default 1)",
+    "Turn the offer on or off (default off)"
+  ],
+  "storeData": {
+    "reads": [
+      "Past orders of the signed-in shopper"
+    ],
+    "changes": [
+      "A discount on the shopper's cart"
+    ]
+  },
+  "wontDo": [
+    "Apply to guest shoppers",
+    "Stack with other discount codes",
+    "Email or message shoppers"
+  ],
+  "acceptance": [
+    {
+      "id": "AC1",
+      "text": "A signed-in shopper with one past order sees the welcome-back note on the cart page"
+    },
+    {
+      "id": "AC2",
+      "text": "The cart total drops by the discount percent set in the admin"
+    },
+    {
+      "id": "AC3",
+      "text": "A guest shopper sees no note and no discount"
+    },
+    {
+      "id": "AC4",
+      "text": "Turning the offer off in the admin removes the note and the discount"
+    }
+  ]
+}

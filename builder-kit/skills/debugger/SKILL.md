@@ -24,7 +24,8 @@ description: Investigates a bug in a live app from the merchant's report or a ru
    async with 3 attempts, so a repeat or a dead letter points at a
    non-idempotent or throwing handler.
 3. Reproduce on the sandbox store from the live release. No repro after 2
-   attempts: write `problem`, `retrying: false`, `what` = what was checked,
+   attempts: write `problem`, code `needs_info`, `retrying: false`, `what` =
+   what was checked,
    `next` = "Send me a screenshot, try again tomorrow, or roll back to
    <previous version>".
 4. Write a failing check first: a unit test for the pure function, or a new
@@ -45,5 +46,8 @@ description: Investigates a bug in a live app from the merchant's report or a ru
 - A regression check exists and failed before the fix, passes after.
 - The fix goes through reviewer, tester and publisher; the publish gate is
   never skipped, even for a one-line fix.
-- After 3 failed fix attempts: `problem` with `retrying: false`, offering
-  rollback to the previous version in CHANGELOG.md.
+- After 3 failed fix attempts: `problem` with code `build_failed`,
+  `retrying: false`, offering rollback to the previous version in
+  CHANGELOG.md (an `options` entry `rollback`).
+- A `runtime_alert` event starts a debug turn the same way; its `version`,
+  `code` and `message` are the symptom.

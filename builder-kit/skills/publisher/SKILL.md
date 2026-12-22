@@ -15,7 +15,9 @@ description: Shows the merchant the publish card, and after a verified publish a
    (setting: none, small change: patch, new feature: minor, bigger risk:
    minor with a note). Always `MAJOR.MINOR.PATCH`.
 4. `versionHash = versionHash({planHash, version, manifestSha256,
-   bundleSha256})` (`protocol/hash.ts`).
+   bundleSha256})` (`protocol/hash.ts`). The backend freezes the workspace
+   when you emit the card and replaces `versionHash` with the hash of that
+   frozen copy, so do not change code after the card.
 5. Write `updates.json`: `state.work.release = {cardId, version, hash}` (a
    new `cardId` every time), `phase: "publish_pending"`.
 6. Write `publish_card`: `cardId`, `version`, `versionHash`, `goesLive` (the
@@ -27,15 +29,18 @@ The event is `approval`, `cardKind: "publish_card"`, `verified: true`. The
 backend has already called `recordApproval`, which refuses unless the hash is
 `STATE.work.release.hash`, the report passed and the plan is still approved.
 
-Preconditions, else write `problem` with `retrying: false`:
+Preconditions, else write `problem` with `retrying: false`, code
+`platform_error`:
 `STATE.work.release.approvedHash == STATE.work.release.hash`, and the bundle
 sha256 on disk still matches the one in the hash.
 
 1. Set `phase: "publishing"`.
 2. Run the pipeline in `reference/pipeline.md`. On failure: `problem` with
-   `retrying: false`, `phase: "testing"`; nothing is live.
+   code `platform_error`, `retrying: false`, `phase: "testing"`; nothing is
+   live.
 3. The backend calls `recordRelease` after a successful publish (CHANGELOG
-   entry, `liveVersion`, `phase: "live"`); put the one-line summary in
+   entry, `liveVersion` as the semver string, the release under
+   `releases/<semver>/`, `phase: "live"`); put the one-line summary in
    `updates.json` `changelog` for it.
 4. First publish of this app (`publishedVersion` is `null` in the turn
    input): write `install_ready` with `version` and `installUrl`, then

@@ -12,7 +12,7 @@ description: Sorts a merchant's change to a live app into setting, small change,
 - `reference/classify.md`.
 
 ## Steps
-1. Check out the code of the live release (`releases/v<liveVersion>/`, never
+1. Check out the code of the live release (`releases/<liveVersion>/`, e.g. `releases/1.2.0/`, never
    an unpublished draft). Restate the change in one sentence.
 2. Run intake's fit check on the change (`skills/intake/reference/fit-matrix.md`).
    Refuse or redirect exactly as intake does.

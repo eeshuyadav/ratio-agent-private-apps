@@ -57,8 +57,8 @@ export type AppState = {
   phase: Phase;
   pausedFrom: Phase | null;
   merchant: StateMerchant;
-  liveVersion: number | null;
-  draftVersion: number | null;
+  liveVersion: string | null;
+  draftVersion: string | null;
   openQuestion: OpenQuestion | null;
   kitVersion: string;
   a2a: A2ARefs;

@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 import { cfg, llmConfigured } from '../config.ts';
 import { db } from '../db.ts';
+import { authorizeTurnToken, looksLikeTurnToken } from '../../builder-backend/src/llmToken.ts';
 import { verifySessionToken } from './credentials.ts';
 
 const HOP = new Set(['host', 'connection', 'content-length', 'x-api-key', 'authorization', 'accept-encoding']);
@@ -54,7 +55,19 @@ export async function handleLlm(req: IncomingMessage, res: ServerResponse, path:
     (req.headers['x-api-key'] as string | undefined) ??
     (req.headers.authorization ?? '').replace(/^Bearer\s+/i, '') ??
     undefined;
-  const projectId = verifySessionToken(presented);
+  let projectId: string | null;
+  let capUsd = cfg.spendCapUsd;
+  if (looksLikeTurnToken(presented)) {
+    const grant = authorizeTurnToken(presented as string, cfg.builderTokenSecret, spentUsd);
+    if (!grant.ok) {
+      res.writeHead(grant.status, { 'content-type': 'application/json' }).end(JSON.stringify({ error: grant.error }));
+      return;
+    }
+    projectId = grant.projectId;
+    capUsd = grant.capUsd;
+  } else {
+    projectId = verifySessionToken(presented);
+  }
   if (!projectId) {
     res.writeHead(401, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'invalid session token' }));
     return;
@@ -63,8 +76,8 @@ export async function handleLlm(req: IncomingMessage, res: ServerResponse, path:
     res.writeHead(503, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'LLM proxy has no upstream key' }));
     return;
   }
-  if (spentUsd(projectId) >= cfg.spendCapUsd) {
-    res.writeHead(429, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'project spend cap reached' }));
+  if (spentUsd(projectId) >= capUsd) {
+    res.writeHead(projectId.startsWith('builder:') ? 403 : 429, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'project spend cap reached' }));
     return;
   }
   const headers: Record<string, string> = {};

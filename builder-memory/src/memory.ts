@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { compareSemver, isSemver } from '../../contract/src/index.ts';
 import { type MemorySnapshot, type PromptBlock, buildPromptBlock, DEFAULT_BUDGET_CHARS } from './context.ts';
 import { encodeChangelog, encodeDecisions, parseChangelog, parseDecisions } from './entries.ts';
 import { MemoryError, PreconditionFailed } from './errors.ts';
@@ -176,11 +177,12 @@ export class BuilderMemory {
     return found;
   }
 
-  async recordRelease(appId: string, version: number, summary: string, opts: { turnId?: string } = {}): Promise<AppState> {
-    const r = await this.mutate(appId, opts.turnId ?? `release-v${version}`, { changelog: { version, summary } }, (s) => {
+  async recordRelease(appId: string, version: string, summary: string, opts: { turnId?: string } = {}): Promise<AppState> {
+    if (!isSemver(version)) throw new MemoryError('invalid_input', 'release version must be MAJOR.MINOR.PATCH');
+    const r = await this.mutate(appId, opts.turnId ?? `release-${version}`, { changelog: { version, summary } }, (s) => {
       if (s.phase === 'paused') throw new MemoryError('invalid_input', 'resume the app before recording a release');
-      if (s.liveVersion !== null && version <= s.liveVersion) throw new MemoryError('invalid_input', `version ${version} is not newer than live v${s.liveVersion}`);
-      return { ...s, liveVersion: version, draftVersion: s.draftVersion !== null && s.draftVersion <= version ? null : s.draftVersion, phase: 'live', openQuestion: null };
+      if (s.liveVersion !== null && compareSemver(version, s.liveVersion) <= 0) throw new MemoryError('invalid_input', `version ${version} is not newer than live ${s.liveVersion}`);
+      return { ...s, liveVersion: version, draftVersion: s.draftVersion !== null && compareSemver(s.draftVersion, version) <= 0 ? null : s.draftVersion, phase: 'live', openQuestion: null };
     });
     return r.state;
   }
@@ -248,7 +250,7 @@ export class BuilderMemory {
     if (!by.state) throw new MemoryError('not_found', `no memory for app ${appId}`);
     const etags: EtagMap = Object.fromEntries(DOC_FILES.map((f) => [f, by[f]?.etag ?? null]));
     const dp = draftPrefix(appId);
-    const releases = [...new Set(rel.map((k) => /^v(\d+)\//.exec(k.slice(releasesPrefix(appId).length))?.[1]).filter(Boolean).map(Number))].sort((a, b) => a - b);
+    const releases = [...new Set(rel.map((k) => /^([^/]+)\//.exec(k.slice(releasesPrefix(appId).length))?.[1]).filter((v): v is string => isSemver(v)))].sort(compareSemver);
     return {
       etags,
       snapshot: {
@@ -473,10 +475,10 @@ export class BuilderMemory {
       if (typeof c !== 'object' || c === null) throw new MemoryError('invalid_input', 'changelog must be an object');
       const entry: ChangelogEntry = this.wrapInvalid(() => validateChangelogEntry({ version: c.version, summary: clean(String(c.summary ?? '')), at: c.at ?? now }));
       const same = existing.find((x) => x.version === entry.version);
-      if (same && same.summary !== entry.summary) throw new MemoryError('append_only_violation', `changelog already has v${entry.version}`);
-      const max = existing.reduce((m, x) => Math.max(m, x.version), 0);
+      if (same && same.summary !== entry.summary) throw new MemoryError('append_only_violation', `changelog already has ${entry.version}`);
+      const max = existing.reduce<string | null>((m, x) => (m === null || compareSemver(x.version, m) > 0 ? x.version : m), null);
       if (!same) {
-        if (entry.version <= max) throw new MemoryError('invalid_input', `changelog version v${entry.version} must be newer than v${max}`);
+        if (max !== null && compareSemver(entry.version, max) <= 0) throw new MemoryError('invalid_input', `changelog version ${entry.version} must be newer than ${max}`);
         const next = [...existing, entry];
         this.assertPrefix(existing, next, 'CHANGELOG.md');
         writes.set('changelog', encodeChangelog(next));

@@ -22,10 +22,13 @@ export function sha256Hex(text: string): string {
 
 export function planHashInput(card: PlanCardContent): PlanCardContent {
   return {
+    title: card.title,
     shopperSees: [...card.shopperSees],
     merchantControls: [...card.merchantControls],
     storeData: { reads: [...card.storeData.reads], changes: [...card.storeData.changes] },
     wontDo: [...card.wontDo],
+    acceptance: card.acceptance.map((a) => ({ id: a.id, text: a.text })),
+    scopes: [...card.scopes],
   };
 }
 

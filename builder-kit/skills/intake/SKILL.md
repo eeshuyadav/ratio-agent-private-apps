@@ -34,9 +34,9 @@ description: Restates a merchant's app request in one sentence, checks it agains
 - `fit` or `over_limit`: run the discovery skill in the same turn; it emits
   the first `question`. The first question confirms the restatement when the
   request was vague (options: "Yes, that's it" plus 1 to 3 readings).
-- `refuse`: `problem` with `retrying: false`, `what` = the reason in shop
+- `refuse`: `problem` with code `out_of_scope`, `retrying: false`, `what` = the reason in shop
   language, `next` = at least one buildable alternative.
-- `redirect`: `problem` with `retrying: false`, `what` = the Ratio feature
+- `redirect`: `problem` with code `out_of_scope`, `retrying: false`, `what` = the Ratio feature
   or app that already does it, `next` = how to use it, and that they can ask
   again to build their own when building is allowed.
 

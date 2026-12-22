@@ -1,0 +1,10 @@
+{
+  "kind": "runtime_alert",
+  "alertId": "alert-3",
+  "appId": "app_7f3a9c",
+  "version": "1.0.0",
+  "severity": "info",
+  "code": "melted",
+  "message": "m",
+  "at": "2026-12-23T10:00:00.000Z"
+}

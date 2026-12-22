@@ -13,7 +13,7 @@ const messages = read(path.join(here, "messages.schema.json"));
 const state = read(path.join(here, "state.schema.json"));
 const checkOutput = (msg: unknown) => validate(messages, msg, { $ref: "#/$defs/BuilderOutput" });
 
-for (const f of ["messages.schema.json", "turn-input.schema.json", "state.schema.json"]) {
+for (const f of ["messages.schema.json", "turn-input.schema.json", "state.schema.json", "backend-events.schema.json"]) {
   test(`${f} is the same as contract/schema/${f}`, () => {
     assert.equal(readFileSync(path.join(here, f), "utf8"), readFileSync(path.join(contractSchemas, f), "utf8"), "copy contract/schema into builder-kit/protocol");
   });
@@ -44,6 +44,18 @@ test("the plan card example carries the hash of its card, and any edit changes i
   assert.equal(msg.planHash, planHash(msg));
   msg.merchantControls[0] = "Discount percent (default 15)";
   assert.notEqual(msg.planHash, planHash(msg), "any edit closes the gate");
+});
+
+test("the plan hash covers the title, the acceptance items and the requested scopes", () => {
+  const msg = read(path.join(here, "examples", "plan_card.json"));
+  assert.notEqual(planHash({ ...msg, title: "Something else" }), msg.planHash);
+  assert.notEqual(planHash({ ...msg, scopes: [...msg.scopes, "write_orders"] }), msg.planHash);
+  assert.notEqual(planHash({ ...msg, acceptance: msg.acceptance.slice(1) }), msg.planHash);
+});
+
+test("a problem without a code is rejected", () => {
+  const { code: _code, ...msg } = read(path.join(here, "examples", "problem.json"));
+  assert.ok(checkOutput(msg).length > 0);
 });
 
 test("canonical JSON ignores key order", () => {

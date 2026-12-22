@@ -39,6 +39,12 @@ function serviceJwt(): ServiceJwtConfig | null {
   };
 }
 
+function builderBackend(v: string | undefined): 'fake' | 'sdk' {
+  if (v === undefined || v === '' || v === 'fake') return 'fake';
+  if (v === 'sdk') return 'sdk';
+  throw new Error('BUILDER_BACKEND must be fake or sdk');
+}
+
 export interface Config {
   readonly port: number;
   readonly host: string;
@@ -54,6 +60,7 @@ export interface Config {
   readonly clientCredentials: boolean;
   readonly allowedStores: string[] | null;
   readonly limits: Limits;
+  readonly backend: 'fake' | 'sdk';
 }
 
 export function loadConfig(): Config {
@@ -81,5 +88,6 @@ export function loadConfig(): Config {
       streamsPerApp: num(process.env.A2A_STREAMS_PER_APP, DEFAULT_LIMITS.streamsPerApp),
       maxInFlight: num(process.env.A2A_MAX_IN_FLIGHT, DEFAULT_LIMITS.maxInFlight),
     },
+    backend: builderBackend(process.env.BUILDER_BACKEND),
   };
 }

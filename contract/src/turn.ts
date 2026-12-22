@@ -1,3 +1,4 @@
+import type { BackendEvent } from './events.ts';
 import type { ApprovalDecision } from './messages.ts';
 
 export type Intent = 'app.build' | 'app.edit';
@@ -24,7 +25,7 @@ export type BuilderInput =
   | { readonly kind: 'pause' }
   | { readonly kind: 'continue' };
 
-export type TurnEvent = BuilderInput | { readonly kind: 'continue' };
+export type TurnEvent = BuilderInput | BackendEvent;
 
 export interface TurnInput {
   readonly taskId: string;

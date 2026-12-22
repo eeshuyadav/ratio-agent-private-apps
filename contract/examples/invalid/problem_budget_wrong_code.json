@@ -1,0 +1,8 @@
+{
+  "kind": "problem",
+  "code": "timeout",
+  "what": "This task reached its time limit.",
+  "next": "Reply continue to keep going.",
+  "retrying": false,
+  "limit": "budget"
+}
