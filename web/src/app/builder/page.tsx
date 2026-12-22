@@ -3,6 +3,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { OutputView, type Actions, type Output } from "@/components/builder/cards";
+import { elapsed, StepList } from "@/components/builder/steps";
+import { addStep, stepOf, type Step } from "@/lib/builder/steps";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -63,12 +65,6 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const body = (await r.json().catch(() => ({}))) as T & { error?: string };
   if (!r.ok) throw new Error(ERRORS[body.error ?? ""] ?? body.error ?? `HTTP ${r.status}`);
   return body;
-}
-
-function elapsed(ms: number) {
-  const s = Math.max(0, Math.floor(ms / 1000));
-  const m = Math.floor(s / 60);
-  return m > 0 ? `${m}m ${String(s % 60).padStart(2, "0")}s` : `${s}s`;
 }
 
 function taskLabel(t: { state: string; paused?: boolean; waitingFor?: string | null }): { text: string; variant: "default" | "secondary" | "destructive" | "outline" } {
@@ -143,6 +139,8 @@ export default function BuilderPage() {
   const [text, setText] = useState("");
   const [nonce, setNonce] = useState(0);
   const [trace, setTrace] = useState<TraceTurn[] | null>(null);
+  const [steps, setSteps] = useState<Step[]>([]);
+  const [workingSince, setWorkingSince] = useState(0);
   const lastSeq = useRef(0);
   const bottom = useRef<HTMLDivElement>(null);
 
@@ -200,6 +198,8 @@ export default function BuilderPage() {
     setPaused(false);
     setAppId(null);
     setTrace(null);
+    setSteps([]);
+    setWorkingSince(0);
     setCurrent(id);
   }, []);
 
@@ -224,6 +224,11 @@ export default function BuilderPage() {
         setPaused(Boolean(t.metadata?.builder?.paused));
         setAppId(t.metadata?.builder?.appId ?? t.contextId);
       } else if (result?.statusUpdate) {
+        const step = stepOf(result);
+        if (step) {
+          setSteps((ss) => addStep(ss, step));
+          return;
+        }
         setState(result.statusUpdate.status?.state ?? "");
         setWaitingFor(result.statusUpdate.metadata?.builder?.waitingFor ?? null);
       } else if (result?.artifactUpdate) {
@@ -301,6 +306,17 @@ export default function BuilderPage() {
   }, [current, nonce, refreshApps]);
 
   const working = state === "TASK_STATE_WORKING" || state === "TASK_STATE_SUBMITTED";
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      if (working) setWorkingSince((w) => w || Date.now());
+      else {
+        setWorkingSince(0);
+        setSteps([]);
+      }
+    }, 0);
+    return () => clearTimeout(t);
+  }, [working]);
 
   useEffect(() => {
     if (!appId) return;
@@ -531,14 +547,7 @@ export default function BuilderPage() {
                   <OutputView key={it.key} o={it.entry.output} open={it.entry.seq === openSeq} terminal={terminal} act={act} />
                 ) : null,
               )}
-              {current && working && (
-                <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-                  <span className="inline-block size-2 animate-pulse rounded-full bg-primary" />
-                  Working on it
-                  {lastEventAt > 0 && <span>, {elapsed(now - lastEventAt)} since the last update</span>}
-                  <span className="text-xs">Building and testing can take up to 15 minutes per step. You can leave and come back.</span>
-                </div>
-              )}
+              {current && working && <StepList steps={steps} now={now} since={workingSince} lastEventAt={lastEventAt} />}
               {latestTrace && working && latestTrace.events.length > 0 && (
                 <details className="rounded-lg border p-2 text-xs text-muted-foreground">
                   <summary className="cursor-pointer">Details of the last step</summary>
