@@ -200,6 +200,12 @@ pub fn valid_handler(s: &str) -> bool {
     (1..=64).contains(&b.len()) && b[0].is_ascii_alphabetic() && b.iter().all(|c| c.is_ascii_alphanumeric())
 }
 
+pub fn valid_topic(s: &str) -> bool {
+    let Some((resource, action)) = s.split_once('/') else { return false };
+    let part = |p: &str| (1..=40).contains(&p.len()) && p.bytes().all(|c| c.is_ascii_lowercase() || c == b'_');
+    part(resource) && part(action)
+}
+
 impl Manifest {
     pub fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(valid_slug(&self.slug), "invalid slug {}", self.slug);
@@ -216,6 +222,9 @@ impl Manifest {
             .chain(self.on_install.iter());
         for h in handlers {
             anyhow::ensure!(valid_handler(h), "invalid handler name {h}");
+        }
+        for topic in self.webhooks.keys() {
+            anyhow::ensure!(valid_topic(topic), "invalid webhook topic {topic}, expected resource/action such as orders/create");
         }
         for host in &self.fetch {
             anyhow::ensure!(
@@ -333,5 +342,20 @@ mod tests {
         assert!(manifest(r#"{"entities":{"Rule":{"pk":"A","sk":"B","table":"pa-other"}}}"#).is_err(), "unknown key");
         assert!(manifest(r#"{"entities":{"Rule":{"pk":"M#{mid}","sk":"B"}}}"#).is_ok());
         assert!(manifest(r#"{"tables":["x"]}"#).is_err(), "old tables block");
+    }
+}
+
+#[cfg(test)]
+mod topic_tests {
+    use super::valid_topic;
+
+    #[test]
+    fn webhook_topics_are_resource_slash_action() {
+        assert!(valid_topic("orders/create"));
+        assert!(valid_topic("app/uninstalled"));
+        assert!(!valid_topic("order.created"));
+        assert!(!valid_topic("orders/"));
+        assert!(!valid_topic("Orders/Create"));
+        assert!(!valid_topic("orders/create/extra"));
     }
 }

@@ -36,6 +36,6 @@
     "memoryMb": 64
   },
   "webhooks": {
-    "order.created": "spin"
+    "orders/create": "spin"
   }
 }

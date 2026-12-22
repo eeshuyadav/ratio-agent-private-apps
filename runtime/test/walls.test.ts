@@ -49,10 +49,11 @@ async function admin(app: string, route: string, mid: string, body: unknown = {}
   return { status: res.status, body: (await res.json().catch(() => null)) as any, headers: res.headers };
 }
 
-function signed(app: string, payload: object, eventId = randomUUID()) {
-  const raw = JSON.stringify(payload);
-  const sig = createHmac("sha256", secrets.apps[app].client_secret).update(raw).digest("hex");
-  return { raw, headers: { "content-type": "application/json", "x-ratio-hmac-sha256": sig, "x-ratio-topic": "order.created", "x-ratio-event-id": eventId } };
+function signed(app: string, payload: { merchant_id: string } & Record<string, unknown>, eventId = randomUUID()) {
+  const raw = JSON.stringify({ event_type: "orders/create", ...payload, delivery_ref: eventId });
+  const t = Math.floor(Date.now() / 1000);
+  const sig = createHmac("sha256", secrets.apps[app].client_secret).update(`${t}.${raw}`).digest("hex");
+  return { raw, headers: { "content-type": "application/json", "x-gokwik-signature": `t=${t},v1=${sig}` } };
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -228,7 +229,7 @@ test("flow 13: signed webhook runs async, bad signature is rejected, duplicates 
   const before = (await admin("promobar", "stats", MID_A)).body;
   const order = { merchant_id: MID_A, discount_codes: [{ code: "diwali" }] };
   const bad = signed("promobar", order);
-  assert.equal((await fetch(`${GW}/promobar/webhook`, { method: "POST", headers: { ...bad.headers, "x-ratio-hmac-sha256": "00" }, body: bad.raw })).status, 401);
+  assert.equal((await fetch(`${GW}/promobar/webhook`, { method: "POST", headers: { ...bad.headers, "x-gokwik-signature": `t=${Math.floor(Date.now() / 1000)},v1=${"0".repeat(64)}` }, body: bad.raw })).status, 401);
   const id = randomUUID();
   const ok = signed("promobar", order, id);
   const first = await fetch(`${GW}/promobar/webhook`, { method: "POST", headers: ok.headers, body: ok.raw });

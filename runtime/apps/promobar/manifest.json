@@ -36,7 +36,7 @@
     }
   },
   "webhooks": {
-    "order.created": "onOrderCreated"
+    "orders/create": "onOrderCreated"
   },
   "jobs": {
     "report": "onReport"

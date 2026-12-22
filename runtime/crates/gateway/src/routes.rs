@@ -211,6 +211,45 @@ async fn public_call(
     res
 }
 
+pub const SIGNATURE_HEADER: &str = "x-gokwik-signature";
+pub const SIGNATURE_TOLERANCE_SECS: u64 = 300;
+
+pub fn signature_ok(secret: &str, body: &[u8], header: &str, now: u64) -> bool {
+    let mut t: Option<&str> = None;
+    let mut v1: Vec<String> = Vec::new();
+    for part in header.split(',') {
+        let Some((k, v)) = part.split_once('=') else { continue };
+        match k.trim() {
+            "t" => {
+                let v = v.trim();
+                if t.is_some() || v.is_empty() || v.len() > 12 || !v.bytes().all(|b| b.is_ascii_digit()) {
+                    return false;
+                }
+                t = Some(v);
+            }
+            "v1" => {
+                let v = v.trim().to_ascii_lowercase();
+                if v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    v1.push(v);
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(t) = t else { return false };
+    if v1.is_empty() {
+        return false;
+    }
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("hmac key");
+    mac.update(t.as_bytes());
+    mac.update(b".");
+    mac.update(body);
+    let expected = hex::encode(mac.finalize().into_bytes());
+    let matched = v1.iter().any(|c| bool::from(c.as_bytes().ct_eq(expected.as_bytes())));
+    let ts: u64 = t.parse().unwrap_or(0);
+    matched && now.abs_diff(ts) <= SIGNATURE_TOLERANCE_SECS
+}
+
 pub fn hmac_ok(secret: &str, body: &[u8], provided: &str) -> bool {
     let provided = provided.strip_prefix("sha256=").unwrap_or(provided);
     let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("hmac key");
@@ -237,8 +276,14 @@ async fn webhook(State(state): State<AppState>, Path(app): Path<String>, headers
     let Some(secret) = state.secrets.apps.get(&app).map(|a| a.client_secret.clone()) else {
         return err(StatusCode::SERVICE_UNAVAILABLE, "not_configured", "no client secret for this app");
     };
-    let sig = headers.get("x-ratio-hmac-sha256").and_then(|v| v.to_str().ok()).unwrap_or("");
-    if sig.is_empty() || !hmac_ok(&secret, &body, sig) {
+    let signed = headers.get(SIGNATURE_HEADER).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let legacy = if crate::env("LEGACY_WEBHOOK_SIGNATURE", "false") == "true" {
+        headers.get("x-ratio-hmac-sha256").and_then(|v| v.to_str().ok()).unwrap_or("")
+    } else {
+        ""
+    };
+    let ok = (!signed.is_empty() && signature_ok(&secret, &body, signed, now_secs())) || (!legacy.is_empty() && hmac_ok(&secret, &body, legacy));
+    if !ok {
         tracing::warn!(%app, "webhook signature rejected");
         return err(StatusCode::UNAUTHORIZED, "bad_signature", "invalid webhook signature");
     }
@@ -246,8 +291,10 @@ async fn webhook(State(state): State<AppState>, Path(app): Path<String>, headers
         Ok(b) => b,
         Err(r) => return r,
     };
-    let topic = header_or_field(&headers, "x-ratio-topic", &payload, &["topic", "event"]).unwrap_or_default();
-    let mid = header_or_field(&headers, "x-ratio-merchant-id", &payload, &["merchant_id", "merchantId"]).unwrap_or_default();
+    let topic = header_or_field(&headers, "x-ratio-topic", &payload, &["event_type", "eventType", "topic", "event"]).unwrap_or_default();
+    let mid = header_or_field(&headers, "x-ratio-merchant-id", &payload, &["merchant_id", "merchantId", "storeId"])
+        .or_else(|| payload.get("data").and_then(|d| d.get("merchant_id")).and_then(Value::as_str).map(str::to_owned))
+        .unwrap_or_default();
     if !valid_mid(&mid) {
         return err(StatusCode::BAD_REQUEST, "bad_mid", "webhook has no merchant id");
     }
@@ -255,7 +302,8 @@ async fn webhook(State(state): State<AppState>, Path(app): Path<String>, headers
         tracing::info!(%app, %topic, "webhook topic not subscribed, acknowledged");
         return (StatusCode::OK, Json(json!({ "ok": true, "ignored": true }))).into_response();
     };
-    let event_id = header_or_field(&headers, "x-ratio-event-id", &payload, &["id", "event_id", "eventId"]);
+    let event_id = header_or_field(&headers, "x-ratio-event-id", &payload, &["event_id", "eventId"])
+        .or_else(|| Some(format!("{topic}:{mid}:{}", &hex::encode(<Sha256 as sha2::Digest>::digest(&body))[..32])));
     if let Some(id) = &event_id {
         if !state.seen_events.first_seen(&format!("{app}|{id}"), SEEN_TTL).await {
             tracing::info!(%app, %mid, event_id = %id, "duplicate webhook skipped");
@@ -384,7 +432,30 @@ async fn internal_cron(State(state): State<AppState>, headers: HeaderMap, Json(b
 
 #[cfg(test)]
 mod tests {
-    use super::{dashboard_origins, hmac_ok};
+    use super::{dashboard_origins, hmac_ok, signature_ok};
+
+    fn sign(secret: &str, t: u64, body: &[u8]) -> String {
+        use hmac::{Hmac, Mac};
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(format!("{t}.").as_bytes());
+        mac.update(body);
+        format!("t={t},v1={}", hex::encode(mac.finalize().into_bytes()))
+    }
+
+    #[test]
+    fn gokwik_signature_scheme() {
+        let body = br#"{"event_type":"orders/create","merchant_id":"m1"}"#;
+        let h = sign("s", 1000, body);
+        assert!(signature_ok("s", body, &h, 1000));
+        assert!(signature_ok("s", body, &h, 1299));
+        assert!(!signature_ok("s", body, &h, 1301), "stale timestamp");
+        assert!(!signature_ok("other", body, &h, 1000), "wrong secret");
+        assert!(!signature_ok("s", b"{}", &h, 1000), "tampered body");
+        assert!(!signature_ok("s", body, "v1=abc", 1000), "no timestamp");
+        assert!(!signature_ok("s", body, &format!("t=1000,t=1001,{}", &h[7..]), 1000), "duplicate t");
+        let rotated = format!("{},v1={}", h, "0".repeat(64));
+        assert!(signature_ok("s", body, &rotated, 1000), "any v1 may match");
+    }
 
     #[test]
     fn dashboard_origins_are_exact_https_only() {
