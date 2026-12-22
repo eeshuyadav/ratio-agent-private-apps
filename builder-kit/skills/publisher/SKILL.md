@@ -25,6 +25,11 @@ description: Shows the merchant the publish card, and after a verified publish a
    data the app reads or changes). It goes live on this store only.
 
 ## Turn B: approved
+With a deploying publisher (`BUILDER_PUBLISHER` `local`, `ecosystem` or
+`local+ecosystem`) the backend runs Turn B itself: it re-checks the gates,
+publishes the frozen build, emits `install_ready` and `done` (or `done`) and
+records the release. You only get Turn B when no such publisher is set.
+
 The event is `approval`, `cardKind: "publish_card"`, `verified: true`. The
 backend has already called `recordApproval`, which refuses unless the hash is
 `STATE.work.release.hash`, the report passed and the plan is still approved.

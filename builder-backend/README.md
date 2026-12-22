@@ -80,6 +80,47 @@ Every denial lands in the turn trace. The fence is still a tripwire, not a bound
 - **Gates by code**: before a build turn the plan gate is checked; before a publish turn the release gate, the test report, the approval hash, a frozen build whose tree hash still matches, and the kit checks on that frozen build. The backend, not the agent, sets gate hashes, `openQuestion` and `testsPassed` from the emitted message.
 - **Freeze**: when the agent emits a `publish_card`, the backend copies the workspace (minus memory, kit, instructions, `node_modules`, `.env*`) to `/home/user/.frozen/<semver>/`, hashes it, and replaces `versionHash` with `versionHash(planHash, version, manifestSha256, bundleSha256)` of that copy. On approval the `Publisher` deploys only that copy (default `RecordingPublisher` stores a pending `publish` action).
 
+## Publishing
+
+On a verified publish approval the backend re-checks the gates in code (plan and release hashes, test report, a frozen build whose tree hash still matches, kit checks on that copy), then calls the `Publisher` with the frozen build, the merchant, `publishedVersion` and the approved plan's scopes. A publisher that returns a `PublishOutcome` owns the rest of the turn: the backend emits `install_ready` then `done` for the first version, `done` after, without running the agent, and records the release (`recordRelease`). Pending manual steps and publish details go in the provider metadata of those messages (`metadata.builder.publish {version, pendingSteps, details}` on the artifact and the status message). A publisher that returns nothing (`RecordingPublisher`) leaves Turn B to the agent, as before.
+
+`BUILDER_PUBLISHER` picks the publisher:
+
+| Mode | What it does |
+|---|---|
+| `recording` (default) | stores a pending `publish` action |
+| `local` | `LocalRuntimePublisher`: builds the admin zip and widget inside the sandbox from a copy of the frozen tree (`.frozen/<v>-publish`, with the starter's own `zip-admin.ts` and `build-widget.ts`), exports it to `BUILDER_PUBLISH_DIR/<appId>/<v>/`, runs `runtime/scripts/bundle.ts` on a staged copy and refuses on failure, copies `manifest.json`, `app.ts`, `src/`, `platform/` into `RUNTIME_DIR/apps/<slug>/` (with `platform/errors.ts` re-exporting the shim's `HttpError`), adds dev credentials for the slug to `runtime/.local/secrets` if missing, restarts the runtime and calls `POST /internal/webhooks/sync/{app}/{mid}` when the merchant is installed. The admin zip upload is returned as a pending `upload_admin_zip` step (path, version, sha256) |
+| `ecosystem` | builds the admin zip the same way and uploads it with `EcosystemPublisher` (private app, merchant allowlist, upload-build, webhook defaults). Credentials go to a 0600 file under `BUILDER_ECOSYSTEM_STATE_DIR`. Wired, not used yet |
+| `local+ecosystem` | `local`, plus the ecosystem upload before the runtime install. The app credentials go into the runtime secrets through `RuntimeSecretSink`, the redirect URI and webhook URL use `PUBLIC_BASE_URL`, and there is no manual step |
+
+Developer API auth for the ecosystem modes: `sessionFileAuth` when `BUILDER_DEV_SESSION_FILE` (default `data/dev-portal-session.json`, from `npm --prefix publisher run dev-login`) exists, else `ServiceAccountAuth` with `keychainSecretSource()`.
+
+**Runtime reload.** The gateway, Platform API and runner load the app registry and secrets at startup, so the publisher restarts them with `runtime/scripts/dev-up.sh` (it also provisions every app's table). A dev-only reload route would have to reload the registry and secrets in two Rust services and the runner; the restart is simpler and drops a few seconds of local traffic.
+
+| Env | Default |
+|---|---|
+| `RUNTIME_DIR` | `../runtime` |
+| `GATEWAY_PORT`, `PLATFORM_PORT`, `RUNNER_PORT`, `DYNAMODB_PORT` | `4000`, `4100`, `4200`, `8010` (passed to `dev-up.sh`) |
+| `PUBLIC_BASE_URL` | public https URL of the gateway; required by the ecosystem modes |
+| `BUILDER_ADMIN_GATEWAY_URL` | gateway URL compiled into the admin; `PUBLIC_BASE_URL`, else `http://127.0.0.1:$GATEWAY_PORT` |
+| `BUILDER_DASHBOARD_ORIGINS` | `VITE_DASHBOARD_ORIGINS` for the admin build; empty means the admin refuses sessions |
+| `WIDGET_CDN_BASE` | `http://127.0.0.1:8080/cdn` |
+| `BUILDER_NODE_MODULES` | fallback `node_modules` for the build when the sandbox workspace has none (`starter/node_modules`) |
+| `BUILDER_PUBLISH_DIR` | `builder-backend/data/publish` |
+
+## Full local run
+
+`scripts/e2e-local.ts` starts the A2A server in process with the SDK backend and `BUILDER_PUBLISHER=local`, plays Arya (per-call service JWTs, dashboard-signed approvals), answers each question with the first option (`BUILDER_E2E_PICK` picks another index), approves the plan and publish cards, then checks that every output validates, the app is in `runtime/apps`, the bundle check passed, and the gateway serves the app's read-only admin routes (200 with an app store session token minted from the app's runtime secrets, 401 without).
+
+```
+cd runtime && ./scripts/dev-up.sh                     # once, so the runtime exists
+cd builder-backend && npm run e2e:local               # fake query, local sandbox, no cost
+```
+
+Live (real SDK in E2B, costs money): the same tunnel and control plane as the live smoke (`BUILDER_PUBLIC_URL`, `BUILDER_LLM_BASE_URL`, `E2B_API_KEY`, `BUILDER_TOKEN_SECRET`), then `BUILDER_LIVE=1 npm run e2e:local`. The sandbox is killed at the end.
+
+Tests: `test/publish.test.ts` runs the whole flow with the fake query against a temp runtime with the restart mocked. `BUILDER_E2E_RUNTIME=1` also runs it against real gateway, Platform API and runner processes on free ports with a throwaway DynamoDB Local container (needs `runtime/target/debug` binaries or `RUNTIME_BIN_DIR`, and Docker).
+
 ## Traces
 
 Each turn attempt stores a timeline (`src/trace.ts`): events with milliseconds from the start, tool counts, fence denials, usage and cost, outcome and failure kind. `GET /builder/traces/<appId>` and `/builder/traces/<turnId>/<attempt>` with `Authorization: Bearer $BUILDER_ADMIN_TOKEN`. OTel export is not wired.

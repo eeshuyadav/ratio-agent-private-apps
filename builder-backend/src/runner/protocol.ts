@@ -109,7 +109,7 @@ export interface LoadBody {
 export type FakeStep =
   | { readonly op: 'text'; readonly text: string }
   | { readonly op: 'tool'; readonly name: McpToolName; readonly input: Record<string, unknown>; readonly expectError?: boolean }
-  | { readonly op: 'builtin'; readonly name: string; readonly input: Record<string, unknown> }
+  | { readonly op: 'builtin'; readonly name: string; readonly input: Record<string, unknown>; readonly apply?: boolean }
   | { readonly op: 'sleep'; readonly ms: number }
   | { readonly op: 'append'; readonly entries: readonly Record<string, unknown>[] }
   | { readonly op: 'cost'; readonly usd: number; readonly inputTokens?: number; readonly outputTokens?: number }

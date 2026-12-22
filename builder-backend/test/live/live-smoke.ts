@@ -19,15 +19,10 @@ import { TurnTokens } from '../../src/tokens.ts';
 import type { TurnTrace } from '../../src/trace.ts';
 import { TurnRegistry } from '../../src/turnRegistry.ts';
 import { dashboard, principal, STORE, USER } from '../harness.ts';
+import { requireLiveEnv } from './setup.ts';
 
-if (process.env.BUILDER_LIVE !== '1') {
-  console.log('skipped: set BUILDER_LIVE=1 to run one real turn in E2B (costs money)');
-  process.exit(0);
-}
 const cfg = loadBackendConfig();
-const need = { E2B_API_KEY: cfg.e2bApiKey, BUILDER_TOKEN_SECRET: cfg.tokenSecret, BUILDER_PUBLIC_URL: cfg.publicUrl, BUILDER_LLM_BASE_URL: cfg.llmBaseUrl };
-const missing = Object.entries(need).filter(([, v]) => !v).map(([k]) => k);
-if (missing.length) throw new Error(`missing: ${missing.join(', ')}`);
+requireLiveEnv(cfg, 'one real turn in E2B');
 
 const dir = mkdtempSync(path.join(tmpdir(), 'builder-live-'));
 const storage = new FsStorage(path.join(dir, 'memory'));

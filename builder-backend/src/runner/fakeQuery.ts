@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, join } from 'node:path';
 import type { HookJSONOutput, McpHttpServerConfig, Options, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -139,6 +141,11 @@ export async function* fakeQuery(params: FakeQueryParams): AsyncGenerator<SDKMes
             isError = true;
           } else if (step.op === 'builtin') {
             content = 'allowed';
+            if (step.apply && step.name === 'Write' && typeof step.input.file_path === 'string' && typeof step.input.content === 'string') {
+              const target = isAbsolute(step.input.file_path) ? step.input.file_path : join(cwd, step.input.file_path);
+              await mkdir(dirname(target), { recursive: true });
+              await writeFile(target, step.input.content);
+            }
           } else {
             const c = await mcp();
             const r = (await c.callTool({ name: step.name, arguments: step.input })) as { content?: { type: string; text?: string }[]; isError?: boolean };
