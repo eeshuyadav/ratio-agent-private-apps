@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parseSend } from '../../../a2a/src/contract.ts';
 import { Engine } from '../../../a2a/src/engine.ts';
 import { SqliteRepository } from '../../../a2a/src/store.ts';
 import type { BuilderOutput } from '../../../a2a/src/types.ts';
+import { type Schema, validate } from '../../../contract/src/jsonschema.ts';
 import { FsStorage } from '../../../builder-memory/src/fsStorage.ts';
 import { BuilderMemory } from '../../../builder-memory/src/memory.ts';
 import { SdkBuilderBackend } from '../../src/backend.ts';
@@ -62,17 +63,43 @@ const engine = new Engine({
   dashboardKeys: dashboard().keys,
   metadataKey: 'builder',
 });
-const t0 = Date.now();
+const schema = JSON.parse(readFileSync(new URL('../../../contract/schema/messages.schema.json', import.meta.url), 'utf8')) as Schema;
+const outputSchema = { $ref: '#/$defs/BuilderOutput' } as Schema;
+const meta = { builder: { storeId: STORE, actor: { userId: USER }, channel: 'web' } };
+const report = (label: string, t0: number, from: number) => ({
+  label,
+  seconds: Math.round((Date.now() - t0) / 1000),
+  outputs: outputs.slice(from).map((o) => ({ output: o, schemaErrors: validate(schema, (o as { message?: unknown }).message ?? o, outputSchema) })),
+  traces: traces.slice(from ? -1 : 0).map((t) => ({ turnId: t.turnId, outcome: t.outcome, failure: t.failure, tools: t.tools, denials: t.denials, usage: t.usage, events: t.events.slice(0, 60) })),
+});
+let taskId: string | undefined;
 try {
-  const msg = { message: { messageId: randomUUID(), role: 'ROLE_USER', parts: [{ data: { kind: 'new_request', text: 'Show a thank-you banner on the order confirmation page', storeFacts: { currency: 'INR' } } }], metadata: { builder: { storeId: STORE, actor: { userId: USER }, channel: 'web' } } } };
+  const t0 = Date.now();
+  const text = process.env.BUILDER_LIVE_REQUEST ?? 'Show a promo bar with a discount code on my store';
+  const msg = { message: { messageId: randomUUID(), role: 'ROLE_USER', parts: [{ data: { kind: 'new_request', text, storeFacts: { currency: 'INR' } } }], metadata: meta } };
   const r = await engine.send(principal, parseSend(msg, 'builder'));
+  taskId = r.task.id;
   await new Promise((res) => setImmediate(res));
   await engine.idle();
   const task = await engine.repo.getTask(r.task.id);
-  console.log(JSON.stringify({ seconds: Math.round((Date.now() - t0) / 1000), state: task?.state, outputs, spend: await repo.spend(r.task.id), traces: traces.map((t) => ({ turnId: t.turnId, outcome: t.outcome, failure: t.failure, tools: t.tools, denials: t.denials, usage: t.usage, events: t.events.slice(0, 40) })) }, null, 2));
-  const rec = await repo.getSandbox(r.task.appId);
-  if (rec) await sandboxes.kill(rec.sandboxId).catch(() => undefined);
+  console.log(JSON.stringify({ ...report('turn1', t0, 0), state: task?.state, spend: await repo.spend(r.task.id) }, null, 2));
+  const answer = process.env.BUILDER_LIVE_ANSWER;
+  const q = outputs.map((o) => (o as { message?: { kind?: string; questionId?: string } }).message ?? (o as { kind?: string; questionId?: string })).filter((m) => m.kind === 'question').pop();
+  if (answer && q?.questionId && task?.state === 'TASK_STATE_INPUT_REQUIRED') {
+    const t1 = Date.now();
+    const from = outputs.length;
+    const am = { message: { messageId: randomUUID(), role: 'ROLE_USER', taskId: r.task.id, parts: [{ data: { kind: 'answer', questionId: q.questionId, text: answer } }], metadata: meta } };
+    await engine.send(principal, parseSend(am, 'builder'));
+    await new Promise((res) => setImmediate(res));
+    await engine.idle();
+    const task2 = await engine.repo.getTask(r.task.id);
+    console.log(JSON.stringify({ ...report('turn2', t1, from), state: task2?.state, spend: await repo.spend(r.task.id) }, null, 2));
+  }
 } finally {
+  const appId = taskId ? (await engine.repo.getTask(taskId))?.appId : undefined;
+  const rec = appId ? await repo.getSandbox(appId) : undefined;
+  if (rec) await sandboxes.kill(rec.sandboxId).catch(() => undefined);
+  console.log(JSON.stringify({ killedSandbox: rec?.sandboxId ?? null }));
   await backend.shutdown();
   await server.close();
   repo.close();
