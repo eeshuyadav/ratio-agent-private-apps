@@ -208,7 +208,20 @@ async fn access_token(state: &Inner, app: &str, mid: &str) -> ApiResult<String> 
         return Ok(state.cipher.open(&attr_s(&row, "access_token")?, &aad)?);
     }
     let refresh = state.cipher.open(&attr_s(&row, "refresh_token")?, &aad)?;
-    let t = token_call(state, app, json!({ "grant_type": "refresh_token", "refresh_token": refresh })).await?;
+    let mut t = match token_call(state, app, json!({ "grant_type": "refresh_token", "refresh_token": &refresh })).await {
+        Ok(t) => t,
+        Err(e) => {
+            release_lease(state, app, mid, lease).await;
+            tracing::warn!(%app, %mid, error = %e, "token refresh failed");
+            return Err(match e {
+                ApiError::Upstream(m) => ApiError::Upstream(format!("token refresh failed: {m}")),
+                other => other,
+            });
+        }
+    };
+    if t.refresh_token.as_deref().unwrap_or("").is_empty() {
+        t.refresh_token = Some(refresh);
+    }
     state
         .dynamo
         .put_item()
@@ -222,6 +235,20 @@ async fn access_token(state: &Inner, app: &str, mid: &str) -> ApiResult<String> 
         .map_err(api_error)?;
     tracing::info!(%app, %mid, "token refreshed");
     Ok(t.access_token.unwrap_or_default())
+}
+
+async fn release_lease(state: &Inner, app: &str, mid: &str, lease: i64) {
+    let _ = state
+        .dynamo
+        .update_item()
+        .table_name(PLATFORM_TABLE)
+        .set_key(Some(token_key(app, mid)))
+        .update_expression("REMOVE #l")
+        .condition_expression("#l = :lease")
+        .expression_attribute_names("#l", "lease")
+        .expression_attribute_values(":lease", AttributeValue::N(lease.to_string()))
+        .send()
+        .await;
 }
 
 #[derive(Deserialize)]
@@ -243,7 +270,7 @@ pub async fn handle(State(state): State<AppState>, Caller(t): Caller, Json(b): J
     policy::require(&t, Capability::Ratio)?;
     let path_ok = b.path.starts_with("/api/v1/")
         && !b.path.contains("..")
-        && !b.path.contains("/oauth/")
+        && !b.path.split('/').any(|seg| seg.eq_ignore_ascii_case("oauth"))
         && b.path.bytes().all(|c| c.is_ascii_alphanumeric() || b"/-_.".contains(&c));
     if !path_ok {
         return Err(ApiError::Forbidden("path must be a Ratio /api/v1/ resource".into()));
