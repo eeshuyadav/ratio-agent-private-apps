@@ -346,6 +346,12 @@ pub async fn installed(State(state): State<AppState>, _: Internal, Path((app, mi
 pub struct DevInstallBody {
     app: String,
     mid: String,
+    #[serde(default)]
+    access_token: Option<String>,
+    #[serde(default)]
+    refresh_token: Option<String>,
+    #[serde(default)]
+    expires_in: Option<i64>,
 }
 
 async fn dev_install_handler(State(state): State<AppState>, _: Internal, Json(b): Json<DevInstallBody>) -> ApiResult<Json<Value>> {
@@ -354,9 +360,9 @@ async fn dev_install_handler(State(state): State<AppState>, _: Internal, Json(b)
         return Err(ApiError::BadRequest("invalid merchant id".into()));
     }
     let t = TokenResponse {
-        access_token: Some(format!("dev-{}", uuid::Uuid::new_v4())),
-        refresh_token: Some(String::new()),
-        expires_in: Some(10 * 365 * 24 * 3600),
+        access_token: Some(b.access_token.unwrap_or_else(|| format!("dev-{}", uuid::Uuid::new_v4()))),
+        refresh_token: Some(b.refresh_token.unwrap_or_default()),
+        expires_in: Some(b.expires_in.unwrap_or(10 * 365 * 24 * 3600)),
         merchant_id: Some(b.mid.clone()),
         error: None,
     };
