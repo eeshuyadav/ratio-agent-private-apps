@@ -43,7 +43,9 @@ async fn token_call(state: &Inner, app: &str, body: Value) -> ApiResult<TokenRes
     if state.ratio_base.is_empty() {
         return Err(ApiError::Unavailable("RATIO_API_BASE_URL is not set".into()));
     }
-    let creds = state.secrets.apps.get(app).ok_or_else(|| ApiError::Unavailable(format!("no client credentials for {app}")))?;
+    let creds = crate::appcreds::load(&state.dynamo, &state.cipher, app)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("no client credentials stored for {app}")))?;
     let mut body = body;
     body["clientId"] = json!(creds.client_id);
     body["clientSecret"] = json!(creds.client_secret);

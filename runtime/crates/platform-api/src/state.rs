@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ratio_common::secrets::{self, PlatformSecrets};
+use ratio_common::secrets::PlatformSecrets;
 use ratio_common::{Manifest, Registry, TicketVerifier};
 
 use crate::crypto::TokenCipher;
@@ -59,15 +59,16 @@ pub struct Inner {
 pub type AppState = Arc<Inner>;
 
 pub trait Load {
-    async fn load(apps_dir: &Path, secrets_path: &Path) -> anyhow::Result<AppState>;
+    async fn load(apps_dir: &Path, secrets: PlatformSecrets) -> anyhow::Result<AppState>;
 }
 
 impl Load for AppState {
-    async fn load(apps_dir: &Path, secrets_path: &Path) -> anyhow::Result<AppState> {
+    async fn load(apps_dir: &Path, secrets: PlatformSecrets) -> anyhow::Result<AppState> {
         let registry = Registry::load_dir(apps_dir)?;
-        let secrets: PlatformSecrets = secrets::load(secrets_path)?;
-        let verifier = TicketVerifier::from_public_b64(&secrets.ticket_public_key)?;
-        let cipher = TokenCipher::from_b64(&secrets.token_key)?;
+        let verifier = TicketVerifier::from_public_b64(&secrets.ticket_public_key)
+            .map_err(|_| anyhow::anyhow!("{} is not a base64 32 byte Ed25519 public key", ratio_common::secrets::TICKET_PUBLIC_KEY))?;
+        let cipher = TokenCipher::from_b64(&secrets.token_key)
+            .map_err(|_| anyhow::anyhow!("{} is not a base64 32 byte key", ratio_common::secrets::TOKEN_KEY))?;
         Ok(Arc::new(Inner {
             registry,
             verifier,

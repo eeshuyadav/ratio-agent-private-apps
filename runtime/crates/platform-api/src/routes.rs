@@ -14,7 +14,7 @@ use tower_http::timeout::TimeoutLayer;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::policy::{self, Capability};
-use crate::{db, fetch, ratio};
+use crate::{appcreds, db, fetch, ratio};
 
 pub struct Caller(pub Ticket);
 
@@ -61,6 +61,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/ratio", post(ratio::handle))
         .route("/internal/oauth/exchange", post(ratio::exchange))
         .route("/internal/installs/{app}", get(ratio::installs))
+        .route("/internal/apps/{slug}/credentials", get(appcreds::get).put(appcreds::put))
         .layer(RequestBodyLimitLayer::new(256 * 1024))
         .layer(TimeoutLayer::with_status_code(axum::http::StatusCode::GATEWAY_TIMEOUT, Duration::from_secs(15)))
         .with_state(state)

@@ -18,6 +18,7 @@ use axum::http::{HeaderValue, Method};
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::limit::RequestBodyLimitLayer;
 
+use crate::appcreds::CredLookup;
 use crate::installs::Lookup;
 use crate::invoke::InvokeError;
 use crate::session;
@@ -155,15 +156,31 @@ async fn admin_call(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .unwrap_or("");
-    let app_creds = state.secrets.apps.get(&app);
-    let from_store = app_creds.and_then(|a| session::verify_app_store(token, &a.client_id, &a.client_secret, now_secs()));
-    let mid = match from_store {
-        Some((mid, _user)) => mid,
-        None if state.dev_sessions => match session::verify(token, &state.secrets.session_key, now_secs()) {
+    let lookup = state.creds.get(&state.http, &state.platform_url, &state.secrets.internal_key, &app).await;
+    let mut from_store = match &lookup {
+        CredLookup::Found(c) => session::verify_app_store(token, &c.client_id, &c.client_secret, now_secs()),
+        _ => None,
+    };
+    if from_store.is_none() && matches!(lookup, CredLookup::Found(_)) && !token.is_empty() {
+        if let Some(c) = state.creds.refetch_if_stale(&state.http, &state.platform_url, &state.secrets.internal_key, &app).await {
+            from_store = session::verify_app_store(token, &c.client_id, &c.client_secret, now_secs());
+        }
+    }
+    let dev = || {
+        state.dev_sessions.then(|| state.secrets.session_key.as_deref().and_then(|k| session::verify(token, k, now_secs()))).flatten()
+    };
+    let mid = match (from_store, lookup) {
+        (Some((mid, _user)), _) => mid,
+        (None, lookup) => match dev() {
             Some(c) => c.mid,
-            None => return err(StatusCode::UNAUTHORIZED, "unauthorized", "dashboard session required"),
+            None => {
+                return match lookup {
+                    CredLookup::Unavailable => err(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "app credentials are unavailable, try again later"),
+                    CredLookup::Missing => err(StatusCode::UNAUTHORIZED, "unknown_app_credentials", format!("no client credentials are registered for {app}")),
+                    CredLookup::Found(_) => err(StatusCode::UNAUTHORIZED, "unauthorized", "dashboard session required"),
+                };
+            }
         },
-        None => return err(StatusCode::UNAUTHORIZED, "unauthorized", "dashboard session required"),
     };
     let claims = session::Claims { mid, exp: 0 };
     match m.routes.get(&route) {
@@ -281,8 +298,10 @@ async fn webhook(State(state): State<AppState>, Path(app): Path<String>, headers
         Ok(m) => m,
         Err(r) => return r,
     };
-    let Some(secret) = state.secrets.apps.get(&app).map(|a| a.client_secret.clone()) else {
-        return err(StatusCode::SERVICE_UNAVAILABLE, "not_configured", "no client secret for this app");
+    let creds = match state.creds.get(&state.http, &state.platform_url, &state.secrets.internal_key, &app).await {
+        CredLookup::Found(c) => c,
+        CredLookup::Missing => return err(StatusCode::UNAUTHORIZED, "unknown_app_credentials", format!("no client credentials are registered for {app}")),
+        CredLookup::Unavailable => return err(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "app credentials are unavailable, try again later"),
     };
     let signed = headers.get(SIGNATURE_HEADER).and_then(|v| v.to_str().ok()).unwrap_or("");
     let legacy = if crate::env("LEGACY_WEBHOOK_SIGNATURE", "false") == "true" {
@@ -290,7 +309,13 @@ async fn webhook(State(state): State<AppState>, Path(app): Path<String>, headers
     } else {
         ""
     };
-    let ok = (!signed.is_empty() && signature_ok(&secret, &body, signed, now_secs())) || (!legacy.is_empty() && hmac_ok(&secret, &body, legacy));
+    let check = |secret: &str| (!signed.is_empty() && signature_ok(secret, &body, signed, now_secs())) || (!legacy.is_empty() && hmac_ok(secret, &body, legacy));
+    let mut ok = check(&creds.client_secret);
+    if !ok && (!signed.is_empty() || !legacy.is_empty()) {
+        if let Some(c) = state.creds.refetch_if_stale(&state.http, &state.platform_url, &state.secrets.internal_key, &app).await {
+            ok = check(&c.client_secret);
+        }
+    }
     if !ok {
         tracing::warn!(%app, "webhook signature rejected");
         return err(StatusCode::UNAUTHORIZED, "bad_signature", "invalid webhook signature");

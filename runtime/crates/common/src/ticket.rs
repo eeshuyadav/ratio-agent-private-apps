@@ -84,6 +84,10 @@ impl TicketSigner {
         (Self { key }, seed, public)
     }
 
+    pub fn public_b64(&self) -> String {
+        base64::engine::general_purpose::STANDARD.encode(self.key.verifying_key().to_bytes())
+    }
+
     pub fn mint(&self, app: &str, mid: &str, rid: &str, kind: Kind, ttl_secs: u64) -> String {
         self.sign(&Ticket {
             app: app.to_owned(),
