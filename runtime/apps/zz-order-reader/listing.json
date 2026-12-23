@@ -1,0 +1,9 @@
+{
+  "displayName": "Order Reader Test",
+  "tagline": "Internal test app that reads orders and products to check the builder platform.",
+  "description": "## Internal test app\n\nReads a few orders and products through the builder platform to confirm store data access works. It changes nothing in your store.",
+  "category": "Other",
+  "keywords": ["test", "orders", "products"],
+  "icon": "chart",
+  "accent": "#495057"
+}

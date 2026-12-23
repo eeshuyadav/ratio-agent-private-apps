@@ -52,7 +52,7 @@ export async function main(argv: readonly string[], out: (s: string) => void = (
     version: values.version!,
     scopes: list(values.scopes),
     webhooks: list(values.webhooks),
-    redirectUri: values['redirect-uri']!,
+    redirectUri: values['redirect-uri'] || `${String(values.gateway ?? '').replace(/\/+$/, '')}/${values.slug}/oauth/callback`,
     ...(values.listing ? { listing: validateListing(JSON.parse(readFileSync(values.listing, 'utf8'))) } : {}),
     ...(values['store-name'] ? { storeName: values['store-name'] } : {}),
     releaseHash: values['release-hash']!,

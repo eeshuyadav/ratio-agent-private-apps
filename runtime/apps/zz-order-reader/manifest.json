@@ -1,0 +1,12 @@
+{
+  "slug": "zz-order-reader",
+  "name": "zz order reader test",
+  "data": { "entities": { "Settings": { "pk": "SETTINGS", "sk": "MAIN" } } },
+  "routes": { "readStore": { "auth": "admin" } },
+  "webhooks": {},
+  "jobs": {},
+  "cron": {},
+  "onInstall": "onInstall",
+  "fetch": [],
+  "limits": { "concurrency": 5, "rps": 10, "timeoutMs": 10000, "memoryMb": 256 }
+}
