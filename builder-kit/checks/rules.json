@@ -11,6 +11,7 @@
     "unofficial": ["app/uninstalled"]
   },
   "rules": [
+    { "id": "listing.valid", "severity": "warn", "status": "now", "enforcedBy": "static", "title": "listing.json gives the app store name, tagline, description, category, keywords, icon and accent", "fix": "Write listing.json as skills/publisher/reference/listing.md describes.", "source": "publisher/src/listing.ts validateListing" },
     { "id": "manifest.parse", "severity": "error", "status": "now", "enforcedBy": "static", "title": "manifest.json exists and is valid JSON", "fix": "Write manifest.json at the app root as one JSON object.", "source": "runtime/crates/common/src/manifest.rs Registry::load_dir" },
     { "id": "manifest.slug", "severity": "error", "status": "now", "enforcedBy": "static", "title": "slug is 2 to 31 chars, starts lowercase, [a-z0-9-], equals the folder name", "fix": "Rename the slug or the folder so both match.", "source": "manifest.rs valid_slug; scripts/bundle.ts checkManifest" },
     { "id": "manifest.name", "severity": "error", "status": "now", "enforcedBy": "static", "title": "name is a non-empty string", "fix": "Add a short shop-language name.", "source": "manifest.rs Manifest" },

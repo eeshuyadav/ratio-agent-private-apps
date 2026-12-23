@@ -3,7 +3,7 @@ import type { SecretSink } from '../../../publisher/src/index.ts';
 import { RuntimeSecretSink } from '../../../publisher/src/runtimeSecretSink.ts';
 import type { Publisher, PublishOutcome, PublishRequest, PendingStep } from '../backend.ts';
 import { type AssetConfig, buildFrozen } from './build.ts';
-import { type EcosystemUpload, webhookTopics } from './ecosystem.ts';
+import { type EcosystemUpload, readListing, webhookTopics } from './ecosystem.ts';
 import { bundleCheck, type RuntimeControl, RuntimeSecrets, SLUG_RE, stageApp } from './runtime.ts';
 
 export interface LocalRuntimePublisherOptions {
@@ -60,7 +60,7 @@ export class LocalRuntimePublisher implements Publisher {
       reloads++;
     }
     const sink = this.o.sink ?? new RuntimeSecretSink(this.secrets.dir);
-    const eco = this.o.ecosystem && mid ? await this.o.ecosystem(r, { slug, mid, adminZipPath: built.adminZip, webhooks: webhookTopics(built.manifest), scopes: r.plan?.scopes ?? [], ...(r.plan ? { changelog: r.plan.title } : {}) }, sink) : null;
+    const eco = this.o.ecosystem && mid ? await this.o.ecosystem(r, { slug, mid, adminZipPath: built.adminZip, webhooks: webhookTopics(built.manifest), scopes: r.plan?.scopes ?? [], listing: await readListing(built.dir, built.manifest, r.plan?.title), ...(r.plan ? { changelog: r.plan.title } : {}) }, sink) : null;
 
     const appDir = await stageApp(built.dir, join(this.o.runtimeDir, 'apps'), slug);
     await this.secrets.ensure(slug);

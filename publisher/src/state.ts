@@ -42,6 +42,7 @@ export interface AppRecord {
   scopes: string[];
   publishedVersions: string[];
   credentialsStored: boolean;
+  listingHash?: string;
   updatedAt: number;
 }
 

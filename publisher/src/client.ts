@@ -20,6 +20,7 @@ import type {
   PromoteResult,
   PromoteVersionRequest,
   PromotionProgress,
+  UpdateApplicationRequest,
   UploadBuildRequest,
   VersionListItem,
   WebhookDefault,
@@ -190,6 +191,19 @@ export class EcosystemClient {
 
   async removePrivateMerchant(appId: string, merchantId: string): Promise<void> {
     await this.#call({ method: 'DELETE', path: `/applications/${seg(appId)}/private-merchants/${seg(merchantId)}` });
+  }
+
+  updateApplication(appId: string, req: UpdateApplicationRequest): Promise<Application> {
+    return this.#data({ method: 'PATCH', path: `/applications/${seg(appId)}`, json: req });
+  }
+
+  uploadIcon(appId: string, png: Uint8Array): Promise<unknown> {
+    const form = (): FormData => {
+      const f = new FormData();
+      f.append('icon', new Blob([png as Uint8Array<ArrayBuffer>], { type: 'image/png' }), 'icon.png');
+      return f;
+    };
+    return this.#data({ method: 'POST', path: `/applications/${seg(appId)}/upload-icon`, form });
   }
 
   uploadBuild(appId: string, req: UploadBuildRequest): Promise<AppVersion> {

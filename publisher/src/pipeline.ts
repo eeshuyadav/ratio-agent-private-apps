@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { iconPng, type Listing, listingHash, portalDescription } from './listing.ts';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { EcosystemClient, EcosystemError, type Logger, silentLogger } from './client.ts';
@@ -46,6 +47,8 @@ export interface PublishPrivateInput {
   readonly releaseHash: string;
   readonly allowProd?: boolean;
   readonly appName?: string;
+  readonly listing?: Listing;
+  readonly storeName?: string;
   readonly description?: string;
   readonly categoryIds?: readonly string[];
   readonly changelog?: string;
@@ -178,7 +181,7 @@ export async function publishPrivate(input: PublishPrivateInput, deps: PublishDe
       const matches: string[] = [];
       for (let page = 1; page <= 20; page++) {
         const res = await client.getApplicationsByDeveloper(developerId, { page, limit: 100, search: appName });
-        for (const a of res.applications) if (a.name === appName) matches.push(a.id);
+        for (const a of res.applications) if (a.name === appName || a.slug === appName) matches.push(a.id);
         if (res.applications.length < 100) break;
       }
       if (matches.length > 1) throw new PublishError('ambiguous_app', 'app', `${matches.length} apps are named ${appName}`);
@@ -208,7 +211,7 @@ export async function publishPrivate(input: PublishPrivateInput, deps: PublishDe
       try {
         const created = await client.createApplication({
           name: appName,
-          description: input.description ?? `Private app ${input.appSlug} built for one store by Ratio App Builder.`,
+          description: input.listing ? portalDescription(input.listing, input.storeName) : (input.description ?? `Private app ${input.appSlug} built for one store by Ratio App Builder.`),
           categoryIds,
           redirectUri: input.redirectUri || undefined,
           scopeIds: scopeIds.length ? scopeIds : undefined,
@@ -229,6 +232,32 @@ export async function publishPrivate(input: PublishPrivateInput, deps: PublishDe
   });
   const appId = r.appId!;
   let appRec: AppRecord = app!;
+
+  if (input.listing) {
+    const listing = input.listing;
+    const lh = listingHash(listing);
+    await step('listing', async () => {
+      if (appRec.listingHash === lh) return;
+      const cats = await client.listCategories();
+      const cat = cats.find((k) => k.name.toLowerCase() === listing.category.toLowerCase()) ?? cats.find((k) => k.name === 'Other');
+      await client.updateApplication(appId, {
+        name: listing.displayName,
+        slug: appName,
+        shortDescription: listing.tagline,
+        description: portalDescription(listing, input.storeName),
+        searchKeywords: listing.keywords.join(' ').slice(0, 500),
+        tags: listing.keywords.slice(0, 8),
+        ...(cat ? { categoryIds: [cat.id] } : {}),
+      });
+      try {
+        await client.uploadIcon(appId, await iconPng(listing));
+      } catch (e) {
+        log({ level: 'warn', msg: `icon upload failed: ${(e as Error).message}`, step: 'listing' });
+      }
+      appRec = { ...appRec, appName: listing.displayName, listingHash: lh, updatedAt: now() };
+      await state.putApp(appRec);
+    });
+  }
   const firstVersion = appRec.publishedVersions.filter((v) => v !== input.version).length === 0;
   const scopesChanged = !firstVersion && JSON.stringify([...input.scopes].sort()) !== JSON.stringify(appRec.scopes);
 

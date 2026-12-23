@@ -11,6 +11,8 @@ description: Shows the merchant the publish card, and after a verified publish a
    `phase: "testing"` and write `progress`.
 2. Bundle: `npm run bundle:check` in the app; record the zip sha256 and the
    manifest sha256.
+   Before that, write or refresh `listing.json` as `reference/listing.md`
+   describes, so the app store shows a real name, description and icon.
 3. Version: `1.0.0` for the first release; then semver from the change class
    (setting: none, small change: patch, new feature: minor, bigger risk:
    minor with a note). Always `MAJOR.MINOR.PATCH`.

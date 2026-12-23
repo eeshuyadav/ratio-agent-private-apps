@@ -36,6 +36,16 @@ export interface CreateApplicationRequest {
   readonly appKind?: AppKind;
 }
 
+export interface UpdateApplicationRequest {
+  readonly name?: string;
+  readonly slug?: string;
+  readonly categoryIds?: readonly string[];
+  readonly tags?: readonly string[];
+  readonly shortDescription?: string;
+  readonly description?: string;
+  readonly searchKeywords?: string;
+}
+
 export interface Application {
   readonly id: string;
   readonly name: string;

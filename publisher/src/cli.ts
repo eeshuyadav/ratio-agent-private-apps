@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { validateListing } from './listing.ts';
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { PublishError, type PublishPrivateInput, validateInput } from './pipeline.ts';
@@ -19,6 +21,8 @@ export async function main(argv: readonly string[], out: (s: string) => void = (
       scopes: { type: 'string' },
       webhooks: { type: 'string' },
       'redirect-uri': { type: 'string', default: '' },
+      listing: { type: 'string' },
+      'store-name': { type: 'string' },
       gateway: { type: 'string', default: 'https://gateway.invalid' },
       'release-hash': { type: 'string', default: 'dry-run-release' },
       'allow-prod': { type: 'boolean', default: false },
@@ -36,7 +40,7 @@ export async function main(argv: readonly string[], out: (s: string) => void = (
     return 2;
   }
   if (!values.slug || !values.mid) {
-    out('usage: npm run publish:dry -- --slug <appSlug> --mid <merchantId> [--env sandbox|prod] [--version x.y.z] [--zip path] [--scopes a,b] [--webhooks t1,t2] [--redirect-uri url] [--gateway url]');
+    out('usage: npm run publish:dry -- --slug <appSlug> --mid <merchantId> [--env sandbox|prod] [--version x.y.z] [--zip path] [--scopes a,b] [--webhooks t1,t2] [--redirect-uri url] [--gateway url] [--listing listing.json] [--store-name name]');
     return 2;
   }
   const env = values.env === 'prod' ? 'prod' : values.env === 'sandbox' ? 'sandbox' : (values.env as 'sandbox');
@@ -49,6 +53,8 @@ export async function main(argv: readonly string[], out: (s: string) => void = (
     scopes: list(values.scopes),
     webhooks: list(values.webhooks),
     redirectUri: values['redirect-uri']!,
+    ...(values.listing ? { listing: validateListing(JSON.parse(readFileSync(values.listing, 'utf8'))) } : {}),
+    ...(values['store-name'] ? { storeName: values['store-name'] } : {}),
     releaseHash: values['release-hash']!,
     allowProd: values['allow-prod'],
     promote: !values['no-promote'],

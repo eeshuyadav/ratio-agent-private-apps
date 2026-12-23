@@ -1,0 +1,9 @@
+{
+  "displayName": "Store Banner",
+  "tagline": "Show a message to every shopper and change it any time from your dashboard.",
+  "description": "## Tell shoppers what matters\n\nShow a short message on your store and change it whenever you like.\n\n### What you can do\n- Write your own message\n- Switch it on or off any time",
+  "category": "Marketing",
+  "keywords": ["banner", "announcement", "message"],
+  "icon": "megaphone",
+  "accent": "#5b5bd6"
+}

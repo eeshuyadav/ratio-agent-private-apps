@@ -1,6 +1,6 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { type Auth, DEVELOPER_API, EcosystemClient, EcosystemPublisher, type Environment, FileStateStore, type PublishResult, type SecretSink, ServiceAccountAuth, envSecretSource } from '../../../publisher/src/index.ts';
+import { type Auth, DEVELOPER_API, EcosystemClient, EcosystemPublisher, type Environment, FileStateStore, type PublishResult, type SecretSink, ServiceAccountAuth, envSecretSource, fallbackListing, type Listing, validateListing } from '../../../publisher/src/index.ts';
 import type { Publisher, PublishOutcome, PublishRequest } from '../backend.ts';
 import { type AssetConfig, buildFrozen } from './build.ts';
 import { SLUG_RE } from './runtime.ts';
@@ -13,6 +13,15 @@ export interface UploadTarget {
   readonly scopes: readonly string[];
   readonly appName?: string;
   readonly changelog?: string;
+  readonly listing?: Listing;
+}
+
+export async function readListing(dir: string, manifest: { slug: string; name?: string }, summary?: string): Promise<Listing> {
+  try {
+    return validateListing(JSON.parse(await readFile(join(dir, 'listing.json'), 'utf8')));
+  } catch {
+    return fallbackListing({ slug: manifest.slug, ...(manifest.name ? { name: manifest.name } : {}), ...(summary ? { summary } : {}) });
+  }
 }
 
 export type EcosystemUpload = (r: PublishRequest, t: UploadTarget, sink: SecretSink) => Promise<PublishResult>;
@@ -35,7 +44,7 @@ export function ecosystemUpload(o: EcosystemUploadOptions): EcosystemUpload {
     const pub = new EcosystemPublisher({
       environment: o.environment,
       deps: { client: o.client, state, secrets: sink, gatewayBaseUrl: base, ...(o.developerId ? { developerId: o.developerId } : {}), ...(o.pollIntervalMs !== undefined ? { pollIntervalMs: o.pollIntervalMs } : {}), ...(o.sleep ? { sleep: o.sleep } : {}) },
-      resolve: async () => ({ appSlug: t.slug, merchantId: t.mid, adminZipPath: t.adminZipPath, scopes: t.scopes, webhooks: t.webhooks, redirectUri: `${base}/${t.slug}/oauth/callback`, ...(t.appName ? { appName: t.appName } : {}), ...(t.changelog ? { changelog: t.changelog } : {}) }),
+      resolve: async () => ({ appSlug: t.slug, merchantId: t.mid, adminZipPath: t.adminZipPath, scopes: t.scopes, webhooks: t.webhooks, redirectUri: `${base}/${t.slug}/oauth/callback`, ...(t.appName ? { appName: t.appName } : {}), ...(t.changelog ? { changelog: t.changelog } : {}), ...(t.listing ? { listing: t.listing } : {}) }),
       onPublished: async (_r, res) => {
         result = res;
       },
@@ -89,7 +98,7 @@ export class EcosystemBuildPublisher implements Publisher {
     const built = await buildFrozen(r.sandbox, r.frozen.path, r.version, join(this.o.stageDir, r.appId, r.version), this.o.assets);
     const slug = built.manifest.slug;
     if (!SLUG_RE.test(slug)) throw new Error('manifest slug is malformed');
-    const res = await this.o.upload(r, { slug, mid: r.merchant.mid, adminZipPath: built.adminZip, webhooks: webhookTopics(built.manifest), scopes: r.plan?.scopes ?? [], ...(r.plan ? { changelog: r.plan.title } : {}) }, this.o.sink);
+    const res = await this.o.upload(r, { slug, mid: r.merchant.mid, adminZipPath: built.adminZip, webhooks: webhookTopics(built.manifest), scopes: r.plan?.scopes ?? [], listing: await readListing(built.dir, built.manifest, r.plan?.title), ...(r.plan ? { changelog: r.plan.title } : {}) }, this.o.sink);
     return {
       kind: r.publishedVersion === null ? 'install_ready' : 'done',
       version: r.version,

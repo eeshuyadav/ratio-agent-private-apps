@@ -14,6 +14,8 @@ export interface MockDeveloper {
 interface MockApp {
   id: string;
   name: string;
+  listing?: Record<string, unknown>;
+  iconBytes?: number;
   slug: string;
   developerId: string;
   appType: 'public' | 'private';
@@ -187,6 +189,22 @@ export class MockEcosystem {
     }
     if (method === 'GET' && p === '/categories') {
       return this.#send(res, req, 200, { success: true, data: [{ id: '44444444-4444-4444-8444-444444444444', name: 'Marketing' }, { id: '55555555-5555-4555-8555-555555555555', name: 'Other' }] });
+    }
+    if (method === 'PATCH' && (m = /^\/applications\/([^/]+)$/.exec(p))) {
+      const a = owned(m[1]);
+      if (!a) return fail(404, 'Application not found');
+      const b = json();
+      if (b.name !== undefined && (typeof b.name !== 'string' || b.name.length < 3 || b.name.length > 100)) return fail(400, ['name must be 3 to 100 characters']);
+      if (typeof b.name === 'string') a.name = b.name;
+      if (typeof b.slug === 'string') a.slug = b.slug;
+      a.listing = { ...(a.listing ?? {}), ...b };
+      return this.#send(res, req, 200, { success: true, data: { id: a.id, name: a.name, slug: a.slug, status: a.status } });
+    }
+    if (method === 'POST' && (m = /^\/applications\/([^/]+)\/upload-icon$/.exec(p))) {
+      const a = owned(m[1]);
+      if (!a) return fail(404, 'Application not found');
+      a.iconBytes = raw.length;
+      return this.#send(res, req, 201, { success: true, data: { icon: `https://cdn.invalid/icons/${a.id}.png` } });
     }
     if (method === 'POST' && p === '/applications') {
       const b = json();

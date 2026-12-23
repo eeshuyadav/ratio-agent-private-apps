@@ -189,6 +189,26 @@ export function checkApp(appDir: string, opts: { mode?: Mode } = {}): Result {
     }
   }
 
+  const listingPath = path.join(dir, "listing.json");
+  if (!existsSync(listingPath)) add("listing.valid", "listing.json is missing: the app store would show a generic name and icon", { file: "listing.json" });
+  else {
+    try {
+      const l = JSON.parse(readFileSync(listingPath, "utf8"));
+      const bad: string[] = [];
+      const s = (k: string) => (typeof l?.[k] === "string" ? l[k].trim() : "");
+      if (!/^[\p{L}\p{N}][\p{L}\p{N} &'+\-.]{1,38}[\p{L}\p{N}.)]$/u.test(s("displayName")) || /\b[0-9a-z]{12}\b/.test(s("displayName"))) bad.push("displayName (3 to 40 shop words, no ids)");
+      if (s("tagline").length < 10 || s("tagline").length > 160) bad.push("tagline (10 to 160 chars)");
+      if (s("description").length < 40 || s("description").length > 4000) bad.push("description (40 to 4000 chars of markdown)");
+      if (!["Analytics", "Communication", "Finance", "Marketing", "Other", "Payments", "Productivity", "Sales", "Support"].includes(s("category"))) bad.push("category");
+      if (!Array.isArray(l?.keywords) || l.keywords.length < 2 || l.keywords.length > 12) bad.push("keywords (2 to 12)");
+      if (!["gift", "tag", "megaphone", "chart", "chat", "cart", "truck", "star", "bolt", "sparkle", "shield", "clock"].includes(s("icon"))) bad.push("icon");
+      if (!/^#[0-9a-fA-F]{6}$/.test(s("accent"))) bad.push("accent (#rrggbb)");
+      if (bad.length) add("listing.valid", `listing.json fields to fix: ${bad.join(", ")}`, { file: "listing.json" });
+    } catch (e) {
+      add("listing.valid", `listing.json does not parse: ${(e as Error).message}`, { file: "listing.json" });
+    }
+  }
+
   const appTs = path.join(dir, "app.ts");
   const appSrc = existsSync(appTs) ? readFileSync(appTs, "utf8") : "";
   if (!appSrc) add("handlers.exported", "app.ts is missing", { file: "app.ts" });
