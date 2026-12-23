@@ -10,9 +10,7 @@
     "test": "node --test --test-concurrency=1 test/*.test.ts",
     "typecheck": "tsc --noEmit",
     "publish:dry": "node src/cli.ts --dry-run",
-    "dev-login": "node scripts/dev-login.ts",
-    "dev-credentials": "node scripts/dev-credentials.ts",
-    "publish:live": "node src/cli.ts --live"
+    "publish:live": "node --env-file-if-exists=../.env src/cli.ts --live"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

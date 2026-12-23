@@ -71,68 +71,6 @@ export function bearerAuth(o: BearerAuthOptions): Auth {
   };
 }
 
-export interface SessionFile {
-  readonly baseUrl: string;
-  readonly accessToken: string;
-  readonly exp?: number;
-  readonly developerId?: string;
-  readonly agencyId?: string;
-}
-
-export class SessionFileAuthError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'SessionFileAuthError';
-  }
-}
-
-export async function sessionFileAuth(path: string, now: () => number = () => Math.floor(Date.now() / 1000)): Promise<Auth & { baseUrl: string }> {
-  let s: SessionFile;
-  try {
-    s = JSON.parse(await readFile(path, 'utf8')) as SessionFile;
-  } catch {
-    throw new SessionFileAuthError(`no developer session at ${path}: run npm --prefix publisher run dev-login`);
-  }
-  if (!s.accessToken) throw new SessionFileAuthError('developer session file has no token: run dev-login again');
-  if (s.exp && s.exp <= now() + 30) throw new SessionFileAuthError('developer session expired: run npm --prefix publisher run dev-login');
-  const inner = bearerAuth({ token: s.accessToken, agencyId: s.agencyId });
-  return {
-    ...inner,
-    baseUrl: s.baseUrl,
-    onUnauthorized: async () => {
-      throw new SessionFileAuthError('the portal refused the saved developer session: run npm --prefix publisher run dev-login');
-    },
-    developerId: async () => s.developerId,
-  };
-}
-
-export const KEYCHAIN_SERVICE = 'ratio-builder-dev-portal';
-
-export type CommandRunner = (cmd: string, args: readonly string[]) => Promise<{ code: number; stdout: string }>;
-
-const runCommand: CommandRunner = async (cmd, args) => {
-  const { execFile } = await import('node:child_process');
-  return new Promise((done) => {
-    execFile(cmd, [...args], { encoding: 'utf8', maxBuffer: 1 << 20 }, (err, stdout) => {
-      done({ code: err ? ((err as NodeJS.ErrnoException & { code?: number }).code as unknown as number) || 1 : 0, stdout: String(stdout ?? '') });
-    });
-  });
-};
-
-export function keychainSecretSource(service = KEYCHAIN_SERVICE, run: CommandRunner = runCommand): SecretSource {
-  return {
-    async getDeveloperLogin() {
-      const meta = await run('security', ['find-generic-password', '-s', service]);
-      const account = /"acct"<blob>="([^"]+)"/.exec(meta.stdout)?.[1];
-      if (meta.code !== 0 || !account) throw new ServiceAccountAuthError('missing_credentials', `no developer login in the macOS Keychain (service ${service}): run npm --prefix publisher run dev-credentials`);
-      const pw = await run('security', ['find-generic-password', '-s', service, '-a', account, '-w']);
-      const password = pw.stdout.replace(/\n$/, '');
-      if (pw.code !== 0 || !password) throw new ServiceAccountAuthError('missing_credentials', 'the Keychain item has no password: run dev-credentials again');
-      return { email: account, password };
-    },
-  };
-}
-
 export interface DeveloperLogin {
   readonly email: string;
   readonly password: string;

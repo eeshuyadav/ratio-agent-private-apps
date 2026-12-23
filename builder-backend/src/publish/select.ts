@@ -25,7 +25,7 @@ export interface PublisherEnv {
   readonly publicBaseUrl: string | undefined;
   readonly adminGatewayUrl: string;
   readonly assets: AssetConfig;
-  readonly sessionFile: string;
+  readonly env: NodeJS.ProcessEnv;
   readonly ecosystemStateDir: string;
 }
 
@@ -59,13 +59,13 @@ export function publisherEnv(env: NodeJS.ProcessEnv = process.env): PublisherEnv
       nodeModulesFallback: env.BUILDER_NODE_MODULES ?? join(repoRoot, 'starter/node_modules'),
       trustedScriptsDir: join(repoRoot, 'starter/scripts'),
     },
-    sessionFile: resolve(env.BUILDER_DEV_SESSION_FILE ?? join(repoRoot, 'data/dev-portal-session.json')),
+    env,
     ecosystemStateDir: resolve(env.BUILDER_ECOSYSTEM_STATE_DIR ?? join(repoRoot, 'builder-backend/data/ecosystem')),
   };
 }
 
 async function upload(p: PublisherEnv, gatewayBaseUrl: string): Promise<EcosystemUpload> {
-  const a = await developerAuth(p.sessionFile);
+  const a = developerAuth(p.env);
   const client = new EcosystemClient({ baseUrl: a.baseUrl, auth: a.auth });
   return ecosystemUpload({ environment: 'sandbox', client, stateDir: p.ecosystemStateDir, gatewayBaseUrl });
 }

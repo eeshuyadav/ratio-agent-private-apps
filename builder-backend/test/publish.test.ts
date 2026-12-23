@@ -147,17 +147,10 @@ test('publisher selection by BUILDER_PUBLISHER', async () => {
     assert.ok((await publisherFromEnv(repo, {})) instanceof RecordingPublisher);
     assert.ok((await publisherFromEnv(repo, { BUILDER_PUBLISHER: 'local', RUNTIME_DIR: dir }, { control: new FakeRuntimeControl() })) instanceof LocalRuntimePublisher);
     await assert.rejects(publisherFromEnv(repo, { BUILDER_PUBLISHER: 'local+ecosystem', RUNTIME_DIR: dir }), /PUBLIC_BASE_URL/);
-    const session = path.join(dir, 'dev-portal-session.json');
-    writeFileSync(session, JSON.stringify({ baseUrl: 'https://portal.example.test/api/v1', accessToken: 'tok-123', exp: Math.floor(Date.now() / 1000) + 3600, developerId: 'dev-1' }));
-    const a = await developerAuth(session);
-    assert.equal(a.source, 'session-file');
+    const a = developerAuth({ RATIO_BUILDER_DEV_EMAIL: 'svc@example.test', RATIO_BUILDER_DEV_PASSWORD: 'x' }, 'https://portal.example.test/api/v1');
+    assert.equal(a.source, 'service-account');
     assert.equal(a.baseUrl, 'https://portal.example.test/api/v1');
-    assert.equal((await developerAuth(path.join(dir, 'missing.json'))).source, 'service-account');
-    assert.equal((await developerAuth(session, undefined, 'service-account')).source, 'service-account');
-    const expired = path.join(dir, 'expired.json');
-    writeFileSync(expired, JSON.stringify({ baseUrl: 'https://portal.example.test/api/v1', accessToken: 'tok-123', exp: 1 }));
-    assert.equal((await developerAuth(expired)).source, 'service-account');
-    const both = await publisherFromEnv(repo, { BUILDER_PUBLISHER: 'local+ecosystem', RUNTIME_DIR: dir, PUBLIC_BASE_URL: 'https://gw.example.test', BUILDER_DEV_SESSION_FILE: session }, { control: new FakeRuntimeControl() });
+    const both = await publisherFromEnv(repo, { BUILDER_PUBLISHER: 'local+ecosystem', RUNTIME_DIR: dir, PUBLIC_BASE_URL: 'https://gw.example.test', RATIO_BUILDER_DEV_EMAIL: 'svc@example.test', RATIO_BUILDER_DEV_PASSWORD: 'x' }, { control: new FakeRuntimeControl() });
     assert.ok(both instanceof LocalRuntimePublisher);
   } finally {
     repo.close();

@@ -32,7 +32,7 @@ export async function main(argv: readonly string[], out: (s: string) => void = (
     strict: true,
   });
   if (!values['dry-run'] && !values.live) {
-    out('Pass --dry-run to print the plan, or --live to publish with the developer login stored by dev-credentials.');
+    out('Pass --dry-run to print the plan, or --live to publish with the service account in RATIO_BUILDER_DEV_EMAIL and RATIO_BUILDER_DEV_PASSWORD.');
     return 2;
   }
   if (!values.slug || !values.mid) {
@@ -79,17 +79,17 @@ export async function main(argv: readonly string[], out: (s: string) => void = (
 }
 
 async function live(input: PublishPrivateInput, gateway: string, runtimeSecrets: string | undefined, stateDir: string | undefined, out: (s: string) => void): Promise<number> {
-  const { ServiceAccountAuth, keychainSecretSource } = await import('./auth.ts');
+  const { ServiceAccountAuth, envSecretSource } = await import('./auth.ts');
   const { EcosystemClient } = await import('./client.ts');
   const { FileStateStore } = await import('./state.ts');
   const { MemorySecretSink } = await import('./secrets.ts');
   const { RuntimeSecretSink } = await import('./runtimeSecretSink.ts');
   const { publishPrivate } = await import('./pipeline.ts');
   const base = DEVELOPER_API[input.environment];
-  const auth = new ServiceAccountAuth({ baseUrl: base, source: keychainSecretSource(), useSigninAgency: true });
+  const auth = new ServiceAccountAuth({ baseUrl: base, source: envSecretSource(), useSigninAgency: true });
   const client = new EcosystemClient({ baseUrl: base, auth });
   const secrets = runtimeSecrets ? new RuntimeSecretSink(runtimeSecrets) : new MemorySecretSink();
-  out(`LIVE publish to ${input.environment} (${base}) as the Keychain developer login; secrets go to ${runtimeSecrets ?? 'memory only'}`);
+  out(`LIVE publish to ${input.environment} (${base}) as the service account from RATIO_BUILDER_DEV_EMAIL; secrets go to ${runtimeSecrets ?? 'memory only'}`);
   try {
     const r = await publishPrivate(input, { client, state: new FileStateStore(stateDir ?? 'data/publisher-state'), secrets, gatewayBaseUrl: gateway, developerId: await auth.developerId?.() });
     out(JSON.stringify(r, null, 2));

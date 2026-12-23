@@ -1,7 +1,6 @@
-import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { type Auth, DEVELOPER_API, EcosystemClient, EcosystemPublisher, type Environment, FileStateStore, type PublishResult, type SecretSink, ServiceAccountAuth, keychainSecretSource, sessionFileAuth } from '../../../publisher/src/index.ts';
+import { type Auth, DEVELOPER_API, EcosystemClient, EcosystemPublisher, type Environment, FileStateStore, type PublishResult, type SecretSink, ServiceAccountAuth, envSecretSource } from '../../../publisher/src/index.ts';
 import type { Publisher, PublishOutcome, PublishRequest } from '../backend.ts';
 import { type AssetConfig, buildFrozen } from './build.ts';
 import { SLUG_RE } from './runtime.ts';
@@ -50,15 +49,11 @@ export function ecosystemUpload(o: EcosystemUploadOptions): EcosystemUpload {
 export interface DeveloperAuthChoice {
   readonly auth: Auth;
   readonly baseUrl: string;
-  readonly source: 'session-file' | 'service-account';
+  readonly source: 'service-account';
 }
 
-export async function developerAuth(sessionFile: string, fallbackBaseUrl: string = DEVELOPER_API.sandbox, mode: string | undefined = process.env.BUILDER_DEV_AUTH): Promise<DeveloperAuthChoice> {
-  if (mode !== 'service-account' && existsSync(sessionFile)) {
-    const a = await sessionFileAuth(sessionFile).catch(() => null);
-    if (a) return { auth: a, baseUrl: a.baseUrl, source: 'session-file' };
-  }
-  return { auth: new ServiceAccountAuth({ baseUrl: fallbackBaseUrl, source: keychainSecretSource() }), baseUrl: fallbackBaseUrl, source: 'service-account' };
+export function developerAuth(env: NodeJS.ProcessEnv = process.env, baseUrl: string = DEVELOPER_API.sandbox): DeveloperAuthChoice {
+  return { auth: new ServiceAccountAuth({ baseUrl, source: envSecretSource(env), useSigninAgency: true }), baseUrl, source: 'service-account' };
 }
 
 export class FileCredentialSink implements SecretSink {
