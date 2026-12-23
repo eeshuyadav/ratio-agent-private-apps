@@ -91,7 +91,17 @@ function QuestionCard({ o, open, act }: { o: Extract<Output, { kind: "question" 
         </div>
         {open && o.allowFreeText && (
           <div className="flex gap-2">
-            <Textarea rows={2} value={text} placeholder="Or type your own answer" onChange={(e) => setText(e.target.value)} />
+            <Textarea
+              rows={2}
+              value={text}
+              placeholder="Or type your own answer"
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
+                e.preventDefault();
+                if (!act.busy && (text.trim() || picked.length > 0)) submit(picked);
+              }}
+            />
             <Button disabled={act.busy || (!text.trim() && picked.length === 0)} onClick={() => submit(picked)}>
               Send
             </Button>

@@ -623,7 +623,9 @@ export default function BuilderPage() {
                   placeholder={newForApp ? "What should change in this app?" : "Show a free shipping progress bar in the cart"}
                   onChange={(e) => setText(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && text.trim()) void start(text.trim(), newForApp);
+                    if (!(e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing)) return;
+                    e.preventDefault();
+                    if (text.trim() && !busy) void start(text.trim(), newForApp);
                   }}
                 />
                 <div className="flex flex-col gap-1">
@@ -650,7 +652,9 @@ export default function BuilderPage() {
                     placeholder={sayHint}
                     onChange={(e) => setText(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && text.trim() && canSay) say(text.trim());
+                      if (!(e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing)) return;
+                      e.preventDefault();
+                      if (text.trim() && canSay && !busy) say(text.trim());
                     }}
                   />
                   <Button disabled={busy || !canSay || !text.trim()} onClick={() => say(text.trim())}>
