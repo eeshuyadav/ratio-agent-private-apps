@@ -30,7 +30,7 @@ const b64 = (v: unknown): string => Buffer.from(JSON.stringify(v)).toString("bas
 export function serviceJwt(key: SigningKey, cfg: BuilderEnv, storeId: string, nowMs: number = Date.now()): string {
   const iat = Math.floor(nowMs / 1000);
   const head = b64({ alg: "EdDSA", typ: "JWT", kid: key.kid });
-  const body = b64({ iss: cfg.issuer, aud: cfg.audience, sub: storeId, store: storeId, iat, exp: iat + 120, jti: `jti-${randomUUID()}` });
+  const body = b64({ iss: cfg.issuer, aud: cfg.audience, sub: storeId, store: storeId, mid: storeId, iat, exp: iat + 120, jti: `jti-${randomUUID()}` });
   const sig = sign(null, Buffer.from(`${head}.${body}`), key.privateKey).toString("base64url");
   return `${head}.${body}.${sig}`;
 }

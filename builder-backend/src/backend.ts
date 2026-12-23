@@ -577,7 +577,9 @@ export class SdkBuilderBackend implements BuilderBackend {
           outcome = await this.publisher.publish({ appId, taskId, version: frozen.version, versionHash: frozen.versionHash, frozen, sandbox: sbx, merchant: { storeId: ctx.merchant.storeId, mid: ctx.merchant.mid }, publishedVersion: ctx.publishedVersion, plan: plan ? { title: plan.title, scopes: plan.scopes } : null });
           trace.mark('published', frozen.version);
         } catch (e) {
-          throw new TurnFailure('publish_failed', e instanceof Error ? e.message : String(e));
+          const msg = e instanceof Error ? `${e.name}${(e as { code?: unknown }).code ? ` ${String((e as { code?: unknown }).code)}` : ''}: ${e.message}` : String(e);
+          trace.mark('publish_error', msg.slice(0, 300));
+          throw new TurnFailure('publish_failed', msg);
         }
         if (outcome) {
           const emissions = publishEmissions(outcome, frozen, ctx.publishedVersion);
