@@ -1,17 +1,16 @@
 import { join } from 'node:path';
 import type { SecretSink } from '../../../publisher/src/index.ts';
-import { RuntimeSecretSink } from '../../../publisher/src/runtimeSecretSink.ts';
 import type { Publisher, PublishOutcome, PublishRequest, PendingStep } from '../backend.ts';
 import { type AssetConfig, buildFrozen } from './build.ts';
 import { type EcosystemUpload, readListing, webhookTopics } from './ecosystem.ts';
-import { bundleCheck, type RuntimeControl, RuntimeSecrets, SLUG_RE, stageApp } from './runtime.ts';
+import { bundleCheck, PlatformCredentials, type RuntimeControl, SLUG_RE, stageApp } from './runtime.ts';
 
 export interface LocalRuntimePublisherOptions {
   readonly runtimeDir: string;
   readonly stageDir: string;
   readonly assets: AssetConfig;
   readonly control: RuntimeControl;
-  readonly secrets?: RuntimeSecrets;
+  readonly credentials?: PlatformCredentials;
   readonly ecosystem?: EcosystemUpload;
   readonly sink?: SecretSink;
   readonly log?: (msg: string) => void;
@@ -30,12 +29,12 @@ export interface LocalPublishRecord {
 
 export class LocalRuntimePublisher implements Publisher {
   private readonly o: LocalRuntimePublisherOptions;
-  readonly secrets: RuntimeSecrets;
+  readonly credentials: PlatformCredentials;
   readonly records: LocalPublishRecord[] = [];
 
   constructor(o: LocalRuntimePublisherOptions) {
     this.o = o;
-    this.secrets = o.secrets ?? new RuntimeSecrets(join(o.runtimeDir, '.local/secrets'));
+    this.credentials = o.credentials ?? new PlatformCredentials();
   }
 
   private log(m: string): void {
@@ -55,17 +54,17 @@ export class LocalRuntimePublisher implements Publisher {
     this.log(`bundle check passed for ${slug}`);
 
     let reloads = 0;
-    if (!this.secrets.exists()) {
+    if (!(await this.credentials.ready())) {
       await this.o.control.reload();
       reloads++;
     }
-    const sink = this.o.sink ?? new RuntimeSecretSink(this.secrets.dir);
+    const sink: SecretSink = this.o.sink ?? this.credentials;
     const eco = this.o.ecosystem && mid ? await this.o.ecosystem(r, { slug, mid, adminZipPath: built.adminZip, webhooks: webhookTopics(built.manifest), scopes: r.plan?.scopes ?? [], listing: await readListing(built.dir, built.manifest, r.plan?.title), ...(r.plan ? { changelog: r.plan.title } : {}) }, sink) : null;
 
     const appDir = await stageApp(built.dir, join(this.o.runtimeDir, 'apps'), slug);
-    await this.secrets.ensure(slug);
     await this.o.control.reload();
     reloads++;
+    if (await this.credentials.ensure(slug)) this.log(`stored dev credentials for ${slug}`);
     this.log(`runtime reloaded ${reloads}x with ${slug}`);
 
     let webhooks: LocalPublishRecord['webhooks'] = 'no_merchant';

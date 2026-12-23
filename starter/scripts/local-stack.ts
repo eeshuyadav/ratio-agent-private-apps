@@ -1,5 +1,5 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { createHmac, randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { createServer as createHttpServer, type Server } from "node:http";
 import { createServer as createNetServer } from "node:net";
@@ -19,7 +19,7 @@ for (const need of [bin("gateway"), bin("platform-api"), path.join(runtime, "shi
 
 const work = realpathSync(mkdtempSync(path.join(os.tmpdir(), "starter-stack-")));
 const logs = path.join(work, "logs");
-const secretsDir = path.join(work, "secrets");
+const envFile = path.join(work, "runtime.env");
 const storage = path.join(work, "storage");
 mkdirSync(logs, { recursive: true });
 
@@ -118,16 +118,26 @@ try {
   );
 
   const base = { APPS_DIR: path.join(work, "apps"), DYNAMODB_ENDPOINT: `http://127.0.0.1:${dbPort}`, AWS_REGION: "us-east-1" };
-  execFileSync(bin("platform-api"), ["dev-secrets", secretsDir], { cwd: work, env: { ...process.env, ...base }, stdio: "ignore" });
-  const platformSecrets = path.join(secretsDir, "platform-secrets.json");
-  const gatewaySecrets = path.join(secretsDir, "gateway-secrets.json");
+  execFileSync(bin("platform-api"), ["dev-secrets", envFile], { cwd: work, env: { ...process.env, ...base }, stdio: "ignore" });
+  const secretEnv: Record<string, string> = {};
+  for (const line of readFileSync(envFile, "utf8").split("\n")) {
+    const m = /^\s*(RUNTIME_[A-Z0-9_]+)\s*=\s*(.*?)\s*$/.exec(line);
+    if (m) secretEnv[m[1]] = m[2].replace(/^(['"])(.*)\1$/, "$2");
+  }
+  const need = (k: string) => {
+    expect(secretEnv[k], `platform-api dev-secrets did not write ${k}`);
+    return secretEnv[k];
+  };
+  const internalKey = need("RUNTIME_INTERNAL_KEY");
+  const platformEnv = { RUNTIME_TICKET_PUBLIC_KEY: need("RUNTIME_TICKET_PUBLIC_KEY"), RUNTIME_INTERNAL_KEY: internalKey, RUNTIME_TOKEN_KEY: need("RUNTIME_TOKEN_KEY") };
+  const gatewayEnv = { RUNTIME_TICKET_SIGNING_SEED: need("RUNTIME_TICKET_SIGNING_SEED"), RUNTIME_SESSION_KEY: need("RUNTIME_SESSION_KEY"), RUNTIME_INTERNAL_KEY: internalKey };
 
   let provisioned = false;
   for (let i = 0; i < 30 && !provisioned; i++) {
     try {
       execFileSync(bin("platform-api"), ["provision"], {
         cwd: work,
-        env: { ...process.env, ...base, PLATFORM_SECRETS: platformSecrets },
+        env: { ...process.env, ...base, ...platformEnv },
         stdio: "ignore",
       });
       provisioned = true;
@@ -140,7 +150,7 @@ try {
 
   start("platform", bin("platform-api"), [], {
     ...base,
-    PLATFORM_SECRETS: platformSecrets,
+    ...platformEnv,
     PLATFORM_ADDR: `127.0.0.1:${platformPort}`,
     STORAGE_DIR: storage,
     GATEWAY_INTERNAL_URL: gw,
@@ -148,7 +158,7 @@ try {
   });
   start("gateway", bin("gateway"), [], {
     APPS_DIR: base.APPS_DIR,
-    GATEWAY_SECRETS: gatewaySecrets,
+    ...gatewayEnv,
     GATEWAY_ADDR: `127.0.0.1:${gatewayPort}`,
     PLATFORM_URL: platformUrl,
     RUNNER_URL: `http://127.0.0.1:${runnerPort}`,
@@ -165,10 +175,16 @@ try {
     expect(up, `${url} did not come up; see ${logs}`);
   }
 
-  const gwSecrets = JSON.parse(readFileSync(gatewaySecrets, "utf8")) as { internal_key: string; apps: Record<string, { client_secret: string; client_id: string }> };
+  const creds = { client_id: `dev-${slug}`, client_secret: randomBytes(30).toString("base64url") };
+  const put = await fetch(`${platformUrl}/internal/apps/${slug}/credentials`, {
+    method: "PUT",
+    headers: { "content-type": "application/json", "x-internal-key": internalKey },
+    body: JSON.stringify(creds),
+  });
+  expect(put.status === 200, `storing the ${slug} credentials returned ${put.status}`);
+  console.log(`stored dev credentials for ${slug}`);
   const appStoreSession = () => {
     const now = Math.floor(Date.now() / 1000);
-    const creds = gwSecrets.apps[slug];
     const h = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
     const p = Buffer.from(JSON.stringify({ iss: "ratio-app-store", aud: creds.client_id, dest: mid, iat: now, nbf: now, exp: now + 60, jti: randomUUID() })).toString("base64url");
     return `${h}.${p}.${createHmac("sha256", creds.client_secret).update(`${h}.${p}`).digest("base64url")}`;
@@ -195,7 +211,7 @@ try {
   const webhook = async (payload: object) => {
     const raw = JSON.stringify(payload);
     const t = Math.floor(Date.now() / 1000);
-    const sig = createHmac("sha256", gwSecrets.apps[slug].client_secret).update(`${t}.${raw}`).digest("hex");
+    const sig = createHmac("sha256", creds.client_secret).update(`${t}.${raw}`).digest("hex");
     const res = await fetch(`${gw}/${slug}/webhook`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-gokwik-signature": `t=${t},v1=${sig}` },
@@ -260,7 +276,7 @@ try {
   await check("cron daily runs for every installed merchant", async () => {
     const res = await fetch(`${gw}/internal/cron`, {
       method: "POST",
-      headers: { "content-type": "application/json", "x-internal-key": gwSecrets.internal_key },
+      headers: { "content-type": "application/json", "x-internal-key": internalKey },
       body: JSON.stringify({ app: slug, name: "daily" }),
     });
     const body = (await res.json()) as { queued?: number };

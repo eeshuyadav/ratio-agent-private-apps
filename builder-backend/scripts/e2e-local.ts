@@ -13,7 +13,7 @@ import { FsStorage } from '../../builder-memory/src/fsStorage.ts';
 import type { FakeTurnContext } from '../src/backend.ts';
 import { loadBackendConfig } from '../src/config.ts';
 import { sdkBackendFromEnv } from '../src/fromEnv.ts';
-import type { RuntimeControl } from '../src/publish/runtime.ts';
+import { PlatformCredentials, type RuntimeControl } from '../src/publish/runtime.ts';
 import { publisherEnv } from '../src/publish/select.ts';
 import type { FakeScript } from '../src/runner/protocol.ts';
 import { requireLiveEnv } from '../test/live/setup.ts';
@@ -31,7 +31,7 @@ export interface QuestionLike {
 export interface RuntimeCheckTarget {
   readonly gatewayUrl: string;
   readonly platformUrl: string;
-  readonly secretsDir: string;
+  readonly internalKey: string | undefined;
   readonly appsDir: string;
 }
 
@@ -82,10 +82,11 @@ function appSession(creds: { client_id: string; client_secret: string }, mid: st
 
 export async function checkRuntime(t: RuntimeCheckTarget, slug: string, mid: string): Promise<{ routes: { route: string; status: number }[]; unauthenticated: number; failures: string[] }> {
   const failures: string[] = [];
-  const gw = JSON.parse(readFileSync(path.join(t.secretsDir, 'gateway-secrets.json'), 'utf8')) as { internal_key: string; apps: Record<string, { client_id: string; client_secret: string }> };
-  const creds = gw.apps[slug];
-  if (!creds) return { routes: [], unauthenticated: 0, failures: [`no runtime credentials for ${slug}`] };
-  const inst = await fetch(`${t.platformUrl}/internal/dev/install`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-internal-key': gw.internal_key }, body: JSON.stringify({ app: slug, mid }) });
+  if (!t.internalKey) return { routes: [], unauthenticated: 0, failures: ['RUNTIME_INTERNAL_KEY is not set, so the runtime credentials cannot be read'] };
+  const stored = await new PlatformCredentials({ platformUrl: t.platformUrl, internalKey: t.internalKey }).creds(slug);
+  if (!stored) return { routes: [], unauthenticated: 0, failures: [`no runtime credentials for ${slug}`] };
+  const creds = { client_id: stored.clientId, client_secret: stored.clientSecret };
+  const inst = await fetch(`${t.platformUrl}/internal/dev/install`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-internal-key': t.internalKey }, body: JSON.stringify({ app: slug, mid }) });
   if (inst.status !== 200) failures.push(`dev install answered ${inst.status}`);
   const manifest = JSON.parse(readFileSync(path.join(t.appsDir, slug, 'manifest.json'), 'utf8')) as { routes?: Record<string, { auth: string }> };
   const reads = Object.entries(manifest.routes ?? {}).filter(([n, r]) => r.auth === 'admin' && /^get/.test(n)).map(([n]) => n);
@@ -238,7 +239,7 @@ export async function runE2ELocal(o: E2EOptions = {}): Promise<E2EResult> {
   let routes: { route: string; status: number }[] = [];
   let unauthenticatedStatus: number | null = null;
   if (o.runtimeCheck !== false && slug) {
-    const target = o.runtimeCheck ?? { gatewayUrl: `http://127.0.0.1:${pub.gatewayPort}`, platformUrl: pub.platformUrl, secretsDir: path.join(pub.runtimeDir, '.local/secrets'), appsDir: path.join(pub.runtimeDir, 'apps') };
+    const target = o.runtimeCheck ?? { gatewayUrl: `http://127.0.0.1:${pub.gatewayPort}`, platformUrl: pub.platformUrl, internalKey: pub.internalKey, appsDir: path.join(pub.runtimeDir, 'apps') };
     const r = await checkRuntime(target, slug, mid);
     routes = r.routes;
     unauthenticatedStatus = r.unauthenticated;

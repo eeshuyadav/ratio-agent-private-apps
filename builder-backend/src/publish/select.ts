@@ -1,12 +1,12 @@
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { EcosystemClient } from '../../../publisher/src/index.ts';
+import { EcosystemClient, PlatformSecretSink } from '../../../publisher/src/index.ts';
 import { type Publisher, RecordingPublisher } from '../backend.ts';
 import type { BuilderRepository } from '../repo.ts';
 import type { AssetConfig } from './build.ts';
-import { developerAuth, EcosystemBuildPublisher, type EcosystemUpload, ecosystemUpload, FileCredentialSink } from './ecosystem.ts';
+import { developerAuth, EcosystemBuildPublisher, type EcosystemUpload, ecosystemUpload } from './ecosystem.ts';
 import { LocalRuntimePublisher } from './local.ts';
-import { DevUpRuntimeControl, type RuntimeControl, RuntimeSecrets } from './runtime.ts';
+import { DevUpRuntimeControl, PlatformCredentials, type RuntimeControl } from './runtime.ts';
 
 export const PUBLISHER_MODES = ['recording', 'local', 'ecosystem', 'local+ecosystem'] as const;
 export type PublisherMode = (typeof PUBLISHER_MODES)[number];
@@ -22,6 +22,7 @@ export interface PublisherEnv {
   readonly runnerPort: string;
   readonly dynamodbPort: string;
   readonly platformUrl: string;
+  readonly internalKey: string | undefined;
   readonly publicBaseUrl: string | undefined;
   readonly adminGatewayUrl: string;
   readonly assets: AssetConfig;
@@ -49,7 +50,8 @@ export function publisherEnv(env: NodeJS.ProcessEnv = process.env): PublisherEnv
     platformPort,
     runnerPort: env.RUNNER_PORT ?? '4200',
     dynamodbPort: env.DYNAMODB_PORT ?? '8010',
-    platformUrl: (env.BUILDER_PLATFORM_URL ?? `http://127.0.0.1:${platformPort}`).replace(/\/+$/, ''),
+    platformUrl: (env.BUILDER_PLATFORM_URL ?? env.RUNTIME_PLATFORM_URL ?? `http://127.0.0.1:${platformPort}`).replace(/\/+$/, ''),
+    internalKey: env.RUNTIME_INTERNAL_KEY || undefined,
     publicBaseUrl,
     adminGatewayUrl,
     assets: {
@@ -70,20 +72,24 @@ async function upload(p: PublisherEnv, gatewayBaseUrl: string): Promise<Ecosyste
   return ecosystemUpload({ environment: 'sandbox', client, stateDir: p.ecosystemStateDir, gatewayBaseUrl });
 }
 
+function platformSink(p: PublisherEnv): PlatformSecretSink {
+  return new PlatformSecretSink({ platformUrl: p.platformUrl, internalKey: p.internalKey ?? '' });
+}
+
 export async function publisherFromEnv(repo: BuilderRepository, env: NodeJS.ProcessEnv = process.env, o: { control?: RuntimeControl } = {}): Promise<Publisher> {
   const p = publisherEnv(env);
   if (p.mode === 'recording') return new RecordingPublisher(repo);
   if ((p.mode === 'ecosystem' || p.mode === 'local+ecosystem') && !p.publicBaseUrl?.startsWith('https://')) throw new Error(`BUILDER_PUBLISHER=${p.mode} needs PUBLIC_BASE_URL, the https URL of the runtime gateway`);
   if (p.mode === 'ecosystem') {
-    return new EcosystemBuildPublisher({ stageDir: p.stageDir, assets: p.assets, upload: await upload(p, p.publicBaseUrl as string), sink: new FileCredentialSink(join(p.ecosystemStateDir, 'credentials')) });
+    return new EcosystemBuildPublisher({ stageDir: p.stageDir, assets: p.assets, upload: await upload(p, p.publicBaseUrl as string), sink: platformSink(p) });
   }
-  const secrets = new RuntimeSecrets(join(p.runtimeDir, '.local/secrets'));
+  const credentials = new PlatformCredentials({ platformUrl: p.platformUrl, ...(p.internalKey ? { internalKey: p.internalKey } : {}), envFile: env.RUNTIME_ENV_FILE ?? join(p.runtimeDir, '..', '.env') });
   const control =
     o.control ??
     new DevUpRuntimeControl({
       runtimeDir: p.runtimeDir,
       platformUrl: p.platformUrl,
-      secrets,
+      credentials,
       env: { GATEWAY_PORT: p.gatewayPort, PLATFORM_PORT: p.platformPort, RUNNER_PORT: p.runnerPort, DYNAMODB_PORT: p.dynamodbPort, PUBLIC_BASE_URL: p.publicBaseUrl ?? '', RATIO_API_BASE_URL: env.RATIO_API_BASE_URL ?? '' },
     });
   return new LocalRuntimePublisher({
@@ -91,8 +97,8 @@ export async function publisherFromEnv(repo: BuilderRepository, env: NodeJS.Proc
     stageDir: p.stageDir,
     assets: p.assets,
     control,
-    secrets,
-    ...(p.mode === 'local+ecosystem' ? { ecosystem: await upload(p, p.publicBaseUrl as string) } : {}),
+    credentials,
+    ...(p.mode === 'local+ecosystem' ? { ecosystem: await upload(p, p.publicBaseUrl as string), sink: platformSink(p) } : {}),
     log: (m) => console.log(`[publish] ${m}`),
   });
 }

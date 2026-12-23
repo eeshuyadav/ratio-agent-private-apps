@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { type Auth, DEVELOPER_API, EcosystemClient, EcosystemPublisher, type Environment, FileStateStore, type PublishResult, type SecretSink, ServiceAccountAuth, envSecretSource, fallbackListing, type Listing, validateListing } from '../../../publisher/src/index.ts';
 import type { Publisher, PublishOutcome, PublishRequest } from '../backend.ts';
@@ -63,17 +63,6 @@ export interface DeveloperAuthChoice {
 
 export function developerAuth(env: NodeJS.ProcessEnv = process.env, baseUrl: string = DEVELOPER_API.sandbox): DeveloperAuthChoice {
   return { auth: new ServiceAccountAuth({ baseUrl, source: envSecretSource(env), useSigninAgency: true }), baseUrl, source: 'service-account' };
-}
-
-export class FileCredentialSink implements SecretSink {
-  private readonly dir: string;
-  constructor(dir: string) {
-    this.dir = dir;
-  }
-  async putAppCredentials(ref: { environment: string; appSlug: string; merchantId: string; appId: string }, creds: { clientId: string; clientSecret: string }): Promise<void> {
-    await mkdir(this.dir, { recursive: true, mode: 0o700 });
-    await writeFile(join(this.dir, `${ref.environment}-${ref.appSlug}-${ref.merchantId}.json`), JSON.stringify({ appId: ref.appId, client_id: creds.clientId, client_secret: creds.clientSecret }), { mode: 0o600 });
-  }
 }
 
 export function webhookTopics(manifest: { webhooks?: Record<string, string> }): string[] {

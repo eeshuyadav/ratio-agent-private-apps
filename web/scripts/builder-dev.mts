@@ -121,6 +121,12 @@ const a2aEnv: NodeJS.ProcessEnv = {
   BUILDER_CALLBACK_PORT: callbackPort,
 };
 
+const runtimeEnvFile = process.env.RUNTIME_ENV_FILE ?? join(envDir(), '.env');
+const runtimeKeys = Object.entries(parseEnvFile(runtimeEnvFile)).filter(([k]) => k.startsWith('RUNTIME_'));
+for (const [k, v] of runtimeKeys) if (a2aEnv[k] === undefined) a2aEnv[k] = v;
+a2aEnv.RUNTIME_ENV_FILE = runtimeEnvFile;
+log('dev', `runtime env: ${runtimeKeys.length ? runtimeKeys.map(([k]) => k).join(', ') : 'no RUNTIME_* keys'} from ${runtimeEnvFile}`);
+
 if (backend === 'sdk') {
   const dir = envDir();
   const loaded = { ...parseEnvFile(join(dir, '.env')), ...parseEnvFile(join(dir, 'data', 'builder-live.env')) };

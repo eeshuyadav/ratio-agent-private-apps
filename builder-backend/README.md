@@ -93,17 +93,19 @@ On a verified publish approval the backend re-checks the gates in code (plan and
 | Mode | What it does |
 |---|---|
 | `recording` (default) | stores a pending `publish` action |
-| `local` | `LocalRuntimePublisher`: builds the admin zip and widget inside the sandbox from a copy of the frozen tree (`.frozen/<v>-publish`, with the starter's own `zip-admin.ts` and `build-widget.ts`), exports it to `BUILDER_PUBLISH_DIR/<appId>/<v>/`, runs `runtime/scripts/bundle.ts` on a staged copy and refuses on failure, copies `manifest.json`, `app.ts`, `src/`, `platform/` into `RUNTIME_DIR/apps/<slug>/` (with `platform/errors.ts` re-exporting the shim's `HttpError`), adds dev credentials for the slug to `runtime/.local/secrets` if missing, restarts the runtime and calls `POST /internal/webhooks/sync/{app}/{mid}` when the merchant is installed. The admin zip upload is returned as a pending `upload_admin_zip` step (path, version, sha256) |
-| `ecosystem` | builds the admin zip the same way and uploads it with `EcosystemPublisher` (private app, merchant allowlist, upload-build, webhook defaults). Credentials go to a 0600 file under `BUILDER_ECOSYSTEM_STATE_DIR`. Wired, not used yet |
-| `local+ecosystem` | `local`, plus the ecosystem upload before the runtime install. The app credentials go into the runtime secrets through `RuntimeSecretSink`, the redirect URI and webhook URL use `PUBLIC_BASE_URL`, and there is no manual step |
+| `local` | `LocalRuntimePublisher`: builds the admin zip and widget inside the sandbox from a copy of the frozen tree (`.frozen/<v>-publish`, with the starter's own `zip-admin.ts` and `build-widget.ts`), exports it to `BUILDER_PUBLISH_DIR/<appId>/<v>/`, runs `runtime/scripts/bundle.ts` on a staged copy and refuses on failure, copies `manifest.json`, `app.ts`, `src/`, `platform/` into `RUNTIME_DIR/apps/<slug>/` (with `platform/errors.ts` re-exporting the shim's `HttpError`), restarts the runtime, stores dev credentials for the slug in the Platform API if it has none (`PlatformCredentials.ensure`: `GET`, then `PUT /internal/apps/{slug}/credentials` with `dev-<slug>` and a random secret) and calls `POST /internal/webhooks/sync/{app}/{mid}` when the merchant is installed. The admin zip upload is returned as a pending `upload_admin_zip` step (path, version, sha256) |
+| `ecosystem` | builds the admin zip the same way and uploads it with `EcosystemPublisher` (private app, merchant allowlist, upload-build, webhook defaults). Credentials go to the Platform API through `PlatformSecretSink`. Wired, not used yet |
+| `local+ecosystem` | `local`, plus the ecosystem upload before the runtime install. The app credentials go to the Platform API through `PlatformSecretSink` (`PUT /internal/apps/{slug}/credentials`), the redirect URI and webhook URL use `PUBLIC_BASE_URL`, and there is no manual step |
 
 Developer API auth for the ecosystem modes: the service account in `RATIO_BUILDER_DEV_EMAIL` and `RATIO_BUILDER_DEV_PASSWORD`, read from the root `.env` locally and from Vault in production.
 
-**Runtime reload.** The gateway, Platform API and runner load the app registry and secrets at startup, so the publisher restarts them with `runtime/scripts/dev-up.sh` (it also provisions every app's table). A dev-only reload route would have to reload the registry and secrets in two Rust services and the runner; the restart is simpler and drops a few seconds of local traffic.
+**Runtime reload.** The gateway, Platform API and runner load the app registry at startup, so a new slug needs a restart with `runtime/scripts/dev-up.sh` (it also provisions every app's table). App credentials live in DynamoDB behind the Platform API and the gateway fetches them on demand (cached about 60 s), so storing credentials needs no restart. Fixed runtime secrets come from `RUNTIME_*` env values in the root `.env` (`RUNTIME_ENV_FILE`), which `dev-up.sh` reads. If the Platform API is not reachable when a publish starts, the publisher restarts the runtime first.
 
 | Env | Default |
 |---|---|
 | `RUNTIME_DIR` | `../runtime` |
+| `RUNTIME_INTERNAL_KEY` | Platform API internal key, required by every mode but `recording` (root `.env`) |
+| `RUNTIME_PLATFORM_URL`, `BUILDER_PLATFORM_URL` | Platform API URL; `BUILDER_PLATFORM_URL` wins, default `http://127.0.0.1:$PLATFORM_PORT` |
 | `GATEWAY_PORT`, `PLATFORM_PORT`, `RUNNER_PORT`, `DYNAMODB_PORT` | `4000`, `4100`, `4200`, `8010` (passed to `dev-up.sh`) |
 | `PUBLIC_BASE_URL` | public https URL of the gateway; required by the ecosystem modes |
 | `BUILDER_ADMIN_GATEWAY_URL` | gateway URL compiled into the admin; `PUBLIC_BASE_URL`, else `http://127.0.0.1:$GATEWAY_PORT` |
@@ -114,7 +116,7 @@ Developer API auth for the ecosystem modes: the service account in `RATIO_BUILDE
 
 ## Full local run
 
-`scripts/e2e-local.ts` starts the A2A server in process with the SDK backend and `BUILDER_PUBLISHER=local`, plays Arya (per-call service JWTs, dashboard-signed approvals), answers each question with the first option (`BUILDER_E2E_PICK` picks another index), approves the plan and publish cards, then checks that every output validates, the app is in `runtime/apps`, the bundle check passed, and the gateway serves the app's read-only admin routes (200 with an app store session token minted from the app's runtime secrets, 401 without).
+`scripts/e2e-local.ts` starts the A2A server in process with the SDK backend and `BUILDER_PUBLISHER=local`, plays Arya (per-call service JWTs, dashboard-signed approvals), answers each question with the first option (`BUILDER_E2E_PICK` picks another index), approves the plan and publish cards, then checks that every output validates, the app is in `runtime/apps`, the bundle check passed, and the gateway serves the app's read-only admin routes (200 with an app store session token minted from the app's credentials, read through `GET /internal/apps/{slug}/credentials` with `RUNTIME_INTERNAL_KEY`, 401 without).
 
 ```
 cd runtime && ./scripts/dev-up.sh                     # once, so the runtime exists
@@ -123,7 +125,7 @@ cd builder-backend && npm run e2e:local               # fake query, local sandbo
 
 Live (real SDK in E2B, costs money): the same tunnel and control plane as the live smoke (`BUILDER_PUBLIC_URL`, `BUILDER_LLM_BASE_URL`, `E2B_API_KEY`, `BUILDER_TOKEN_SECRET`), then `BUILDER_LIVE=1 npm run e2e:local`. The sandbox is killed at the end.
 
-Tests: `test/publish.test.ts` runs the whole flow with the fake query against a temp runtime with the restart mocked. `BUILDER_E2E_RUNTIME=1` also runs it against real gateway, Platform API and runner processes on free ports with a throwaway DynamoDB Local container (needs `runtime/target/debug` binaries or `RUNTIME_BIN_DIR`, and Docker).
+Tests: `test/publish.test.ts` runs the whole flow with the fake query against a temp runtime with the restart mocked and a fake Platform API for credentials. `BUILDER_E2E_RUNTIME=1` also runs it against real gateway, Platform API and runner processes on free ports with a throwaway DynamoDB Local container (needs `runtime/target/debug` binaries or `RUNTIME_BIN_DIR`, and Docker). It generates throwaway `RUNTIME_*` values with `platform-api dev-secrets` into the temp runtime's `.local/test.env`.
 
 ## Traces
 

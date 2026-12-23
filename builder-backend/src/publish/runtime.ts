@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { existsSync, readFileSync } from 'node:fs';
+import { cp, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 
@@ -78,63 +78,88 @@ export interface AppCreds {
   readonly clientSecret: string;
 }
 
-interface SecretsFile {
-  internal_key: string;
-  apps: Record<string, { client_id: string; client_secret: string }>;
-  [k: string]: unknown;
+export interface PlatformCredentialsOptions {
+  readonly platformUrl?: string;
+  readonly internalKey?: string;
+  readonly envFile?: string;
+  readonly fetch?: typeof fetch;
 }
 
-export class RuntimeSecrets {
-  readonly dir: string;
-  constructor(dir: string) {
-    this.dir = dir;
-  }
+function keyFromEnvFile(file: string | undefined): string | undefined {
+  if (!file || !existsSync(file)) return undefined;
+  const line = readFileSync(file, 'utf8').split('\n').map((l) => l.trim().replace(/^export\s+/, '')).filter((l) => l.startsWith('RUNTIME_INTERNAL_KEY=')).pop();
+  const v = line?.slice('RUNTIME_INTERNAL_KEY='.length).trim().replace(/^(["'])(.*)\1$/, '$2');
+  return v || undefined;
+}
 
-  private file(which: 'gateway' | 'platform'): string {
-    return join(this.dir, `${which}-secrets.json`);
-  }
-
-  exists(): boolean {
-    return existsSync(this.file('gateway')) && existsSync(this.file('platform'));
-  }
-
-  private async read(which: 'gateway' | 'platform'): Promise<SecretsFile> {
-    return JSON.parse(await readFile(this.file(which), 'utf8')) as SecretsFile;
-  }
-
-  private async write(which: 'gateway' | 'platform', v: SecretsFile): Promise<void> {
-    const tmp = `${this.file(which)}.${randomBytes(4).toString('hex')}`;
-    await writeFile(tmp, JSON.stringify(v, null, 2), { mode: 0o600 });
-    await chmod(tmp, 0o600);
-    await rename(tmp, this.file(which));
+export class PlatformCredentials {
+  readonly platformUrl: string;
+  readonly #key: string | undefined;
+  readonly #envFile: string | undefined;
+  readonly #fetch: typeof fetch;
+  constructor(o: PlatformCredentialsOptions = {}) {
+    this.platformUrl = (o.platformUrl ?? process.env.RUNTIME_PLATFORM_URL ?? 'http://127.0.0.1:4100').replace(/\/+$/, '');
+    this.#key = o.internalKey || process.env.RUNTIME_INTERNAL_KEY || undefined;
+    this.#envFile = o.envFile ?? process.env.RUNTIME_ENV_FILE;
+    this.#fetch = o.fetch ?? globalThis.fetch;
   }
 
   async internalKey(): Promise<string> {
-    return (await this.read('platform')).internal_key;
+    const key = this.#key ?? keyFromEnvFile(this.#envFile);
+    if (!key) throw new Error('RUNTIME_INTERNAL_KEY is not set: the builder needs the Platform API internal key to manage app credentials');
+    return key;
+  }
+
+  async ready(): Promise<boolean> {
+    return this.#fetch(`${this.platformUrl}/healthz`, { signal: AbortSignal.timeout(3_000) }).then(
+      (r) => r.ok,
+      () => false,
+    );
+  }
+
+  private async call(method: 'GET' | 'PUT', slug: string, body?: unknown): Promise<Response> {
+    if (!SLUG_RE.test(slug)) throw new Error('app slug is malformed');
+    return this.#fetch(`${this.platformUrl}/internal/apps/${slug}/credentials`, {
+      method,
+      headers: { 'x-internal-key': await this.internalKey(), ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      signal: AbortSignal.timeout(15_000),
+    });
   }
 
   async creds(slug: string): Promise<AppCreds | null> {
-    if (!this.exists()) return null;
-    const a = (await this.read('gateway')).apps[slug];
-    return a ? { clientId: a.client_id, clientSecret: a.client_secret } : null;
+    const r = await this.call('GET', slug);
+    if (r.status === 404) {
+      await r.body?.cancel();
+      return null;
+    }
+    if (!r.ok) {
+      await r.body?.cancel();
+      throw new Error(`credentials lookup for ${slug} answered ${r.status}`);
+    }
+    const a = (await r.json()) as { client_id?: string; client_secret?: string };
+    if (!a.client_id || !a.client_secret) throw new Error(`credentials lookup for ${slug} returned an incomplete record`);
+    return { clientId: a.client_id, clientSecret: a.client_secret };
+  }
+
+  async put(slug: string, c: AppCreds): Promise<void> {
+    const r = await this.call('PUT', slug, { client_id: c.clientId, client_secret: c.clientSecret });
+    await r.body?.cancel();
+    if (!r.ok) throw new Error(`storing credentials for ${slug} answered ${r.status}`);
+  }
+
+  async putAppCredentials(ref: { appSlug: string }, c: AppCreds): Promise<void> {
+    await this.put(ref.appSlug, c);
   }
 
   async ensure(slug: string): Promise<boolean> {
-    const want = (await this.creds(slug)) ?? { clientId: `dev-${slug}`, clientSecret: randomBytes(30).toString('base64url') };
-    let changed = false;
-    for (const which of ['gateway', 'platform'] as const) {
-      const f = await this.read(which);
-      const cur = f.apps[slug];
-      if (cur && cur.client_id === want.clientId && cur.client_secret === want.clientSecret) continue;
-      f.apps = { ...f.apps, [slug]: { client_id: want.clientId, client_secret: want.clientSecret } };
-      await this.write(which, f);
-      changed = true;
-    }
-    return changed;
+    if (await this.creds(slug)) return false;
+    await this.put(slug, { clientId: `dev-${slug}`, clientSecret: randomBytes(30).toString('base64url') });
+    return true;
   }
 
-  toJSON(): { dir: string } {
-    return { dir: this.dir };
+  toJSON(): { platformUrl: string } {
+    return { platformUrl: this.platformUrl };
   }
 }
 
@@ -147,7 +172,7 @@ export interface RuntimeControl {
 export interface DevUpOptions {
   readonly runtimeDir: string;
   readonly platformUrl: string;
-  readonly secrets: RuntimeSecrets;
+  readonly credentials: PlatformCredentials;
   readonly env?: Record<string, string | undefined>;
   readonly timeoutMs?: number;
 }
@@ -170,7 +195,7 @@ export class DevUpRuntimeControl implements RuntimeControl {
   }
 
   private async internal(method: string, path: string): Promise<Response> {
-    return fetch(`${this.o.platformUrl}${path}`, { method, headers: { 'x-internal-key': await this.o.secrets.internalKey() }, signal: AbortSignal.timeout(15_000) });
+    return fetch(`${this.o.platformUrl}${path}`, { method, headers: { 'x-internal-key': await this.o.credentials.internalKey() }, signal: AbortSignal.timeout(15_000) });
   }
 
   async installed(slug: string, mid: string): Promise<boolean> {
