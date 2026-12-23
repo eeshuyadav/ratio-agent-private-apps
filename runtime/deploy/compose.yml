@@ -31,7 +31,9 @@ services:
     command: ["platform-api"]
     environment:
       PLATFORM_ADDR: 0.0.0.0:4100
-      PLATFORM_SECRETS: /secrets/platform-secrets.json
+      RUNTIME_TICKET_PUBLIC_KEY: ${RUNTIME_TICKET_PUBLIC_KEY:?set RUNTIME_TICKET_PUBLIC_KEY in the root .env}
+      RUNTIME_INTERNAL_KEY: ${RUNTIME_INTERNAL_KEY:?set RUNTIME_INTERNAL_KEY in the root .env}
+      RUNTIME_TOKEN_KEY: ${RUNTIME_TOKEN_KEY:?set RUNTIME_TOKEN_KEY in the root .env}
       DYNAMODB_ENDPOINT: http://dynamodb:8000
       AWS_REGION: us-east-1
       DB_READ_RPS: ${DB_READ_RPS:-50}
@@ -44,7 +46,6 @@ services:
       RATIO_API_BASE_URL: ${RATIO_API_BASE_URL:-}
       DEV_INSTALL_ROUTE: ${DEV_INSTALL_ROUTE:-0}
     volumes:
-      - ${STACK_DIR}/secrets/platform-secrets.json:/secrets/platform-secrets.json:ro
       - ${STACK_DIR}/storage:/data/storage
     ports: ["127.0.0.1:${PLATFORM_PORT:-4101}:4100"]
     networks: [data, apps, edge]
@@ -56,12 +57,12 @@ services:
     command: ["gateway"]
     environment:
       GATEWAY_ADDR: 0.0.0.0:4000
-      GATEWAY_SECRETS: /secrets/gateway-secrets.json
+      RUNTIME_TICKET_SIGNING_SEED: ${RUNTIME_TICKET_SIGNING_SEED:?set RUNTIME_TICKET_SIGNING_SEED in the root .env}
+      RUNTIME_INTERNAL_KEY: ${RUNTIME_INTERNAL_KEY:?set RUNTIME_INTERNAL_KEY in the root .env}
       PLATFORM_URL: http://platform:4100
       RUNNER_URL: http://runner:4200
       DLQ_FILE: /data/dlq/dead-letters.jsonl
     volumes:
-      - ${STACK_DIR}/secrets/gateway-secrets.json:/secrets/gateway-secrets.json:ro
       - ${STACK_DIR}/dlq:/data/dlq
     networks: [apps, edge]
     depends_on: [platform]

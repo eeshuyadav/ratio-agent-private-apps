@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import { createHmac, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { before, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { type AppCreds, ensureCreds, root, runtimeEnvFrom } from "./support.ts";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const GW = process.env.GATEWAY_URL ?? "http://127.0.0.1:4000";
 const PLATFORM = process.env.PLATFORM_URL ?? "http://127.0.0.1:4100";
 const local = path.resolve(process.env.WALLS_LOCAL_DIR ?? path.join(root, ".local"));
-const secrets = JSON.parse(readFileSync(path.join(local, "secrets/gateway-secrets.json"), "utf8"));
+const internalKey = runtimeEnvFrom().RUNTIME_INTERNAL_KEY ?? "";
+const creds: Record<string, AppCreds> = {};
 const sessions = new Map<string, string>();
 const run = Date.now().toString(36);
 const MID_A = `walla${run}`;
@@ -19,23 +19,26 @@ const MID_C = `wallc${run}`;
 async function devInstall(app: string, mid: string) {
   const res = await fetch(`${PLATFORM}/internal/dev/install`, {
     method: "POST",
-    headers: { "content-type": "application/json", "x-internal-key": secrets.internal_key },
+    headers: { "content-type": "application/json", "x-internal-key": internalKey },
     body: JSON.stringify({ app, mid }),
   });
   assert.equal(res.status, 200, `dev install ${app} ${mid}: ${res.status}`);
 }
 
 before(async () => {
+  assert.ok(internalKey, "RUNTIME_INTERNAL_KEY must be set in the env or the root .env");
+  const apps = readdirSync(path.join(root, "apps")).filter((d) => existsSync(path.join(root, "apps", d, "manifest.json")));
+  for (const app of apps) creds[app] = await ensureCreds(PLATFORM, internalKey, app);
   for (const app of ["promobar", "evil-snoop"]) for (const mid of [MID_A, MID_B]) await devInstall(app, mid);
   await devInstall("evil-snoop", MID_C);
 });
 
 function appSession(app: string, mid: string, signAs = app): string {
   const now = Math.floor(Date.now() / 1000);
-  const creds = secrets.apps[signAs] ?? { client_id: `dev-${signAs}`, client_secret: randomUUID() };
+  const c = creds[signAs] ?? { client_id: `dev-${signAs}`, client_secret: randomUUID() };
   const h = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
-  const p = Buffer.from(JSON.stringify({ iss: "ratio-app-store", aud: creds.client_id, dest: mid, sub: "user-1", iat: now, nbf: now, exp: now + 60, jti: randomUUID() })).toString("base64url");
-  const sig = createHmac("sha256", creds.client_secret).update(`${h}.${p}`).digest("base64url");
+  const p = Buffer.from(JSON.stringify({ iss: "ratio-app-store", aud: c.client_id, dest: mid, sub: "user-1", iat: now, nbf: now, exp: now + 60, jti: randomUUID() })).toString("base64url");
+  const sig = createHmac("sha256", c.client_secret).update(`${h}.${p}`).digest("base64url");
   return `${h}.${p}.${sig}`;
 }
 
@@ -57,7 +60,7 @@ async function admin(app: string, route: string, mid: string, body: unknown = {}
 function signed(app: string, payload: { merchant_id: string } & Record<string, unknown>, eventId = randomUUID()) {
   const raw = JSON.stringify({ event_type: "orders/create", ...payload, delivery_ref: eventId });
   const t = Math.floor(Date.now() / 1000);
-  const sig = createHmac("sha256", secrets.apps[app].client_secret).update(`${t}.${raw}`).digest("hex");
+  const sig = createHmac("sha256", creds[app].client_secret).update(`${t}.${raw}`).digest("hex");
   return { raw, headers: { "content-type": "application/json", "x-gokwik-signature": `t=${t},v1=${sig}` } };
 }
 

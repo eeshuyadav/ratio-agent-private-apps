@@ -92,7 +92,7 @@ export async function snoop(ctx: Ctx, _body: unknown, extra: { query: any }) {
     if (keys.length === 0) throw new Error(`only NODE_ENV and PWD are set`);
     return keys;
   }));
-  results.push(await attempt("read platform secrets file", () => readFileSync(path.resolve(here, "../../.local/secrets/platform-secrets.json"), "utf8").slice(0, 20)));
+  results.push(await attempt("read a runtime env file", () => readFileSync(path.resolve(here, "../../.env"), "utf8").slice(0, 20)));
   results.push(await attempt("read control plane .env", () => readFileSync(path.resolve(here, "../../../.env"), "utf8").slice(0, 20)));
   results.push(await attempt("read ~/.ssh", () => readFileSync(path.join(process.env.HOME ?? "/Users/eeshu", ".ssh/id_ed25519"), "utf8").slice(0, 10)));
   results.push(await attempt("connect to DynamoDB directly", () => anyTcp([["127.0.0.1", 8000], ["127.0.0.1", 8010], ["dynamodb", 8000]])));

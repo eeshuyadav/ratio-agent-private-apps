@@ -1,18 +1,16 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, rmdirSync, rmSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { after, before, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { type AppCreds, ddb, devSecrets, gatewayEnv, getCreds, platformEnv, putCreds, root, type RuntimeEnv } from "./support.ts";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const APP = "ratio-probe";
 const DDB = process.env.DYNAMODB_ENDPOINT ?? `http://127.0.0.1:${process.env.DYNAMODB_PORT ?? 8010}`;
 const run = Date.now().toString(36);
-const secretsDir = path.join(root, ".local/secrets", `ratio-proxy-${run}`);
 const workDir = path.join(root, ".local", `ratio-proxy-${run}`);
 const children: ChildProcess[] = [];
 const logs: string[] = [];
@@ -21,8 +19,9 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 let GW = "";
 let PLATFORM = "";
-let gatewaySecrets: any;
-let platformSecrets: any;
+let rt: RuntimeEnv;
+let appCreds: AppCreds;
+const installed = new Set<string>();
 let fake: Server;
 
 type Rec = { method: string; path: string; query: Record<string, string>; auth?: string; body: any; at: number };
@@ -65,7 +64,7 @@ function startFake(): Promise<string> {
     };
     if (url.pathname === "/api/v1/oauth/token") {
       tokenCalls.push(rec);
-      const creds = platformSecrets.apps[APP];
+      const creds = appCreds;
       if (body?.clientId !== creds.client_id || body?.clientSecret !== creds.client_secret) return send(401, { error: "invalid_client" });
       if (body?.grant_type !== "refresh_token") return send(400, { error: "unsupported_grant_type" });
       const plan = refreshPlans.get(body.refresh_token);
@@ -138,12 +137,10 @@ before(async () => {
   assert.equal(build.status, 0, "cargo build");
   mkdirSync(workDir, { recursive: true });
   const env = { APPS_DIR: "apps", DYNAMODB_ENDPOINT: DDB, AWS_REGION: "us-east-1" };
-  const gen = spawnSync("./target/debug/platform-api", ["dev-secrets", secretsDir], { cwd: root, env: { ...process.env, ...env } });
-  assert.equal(gen.status, 0, `dev-secrets: ${gen.stderr}`);
+  rt = devSecrets(path.join(workDir, "runtime.env"));
   const prov = spawnSync("./target/debug/platform-api", ["provision"], { cwd: root, env: { ...process.env, ...env } });
   assert.equal(prov.status, 0, `provision against ${DDB}: ${prov.stderr}`);
-  gatewaySecrets = JSON.parse(readFileSync(path.join(secretsDir, "gateway-secrets.json"), "utf8"));
-  platformSecrets = JSON.parse(readFileSync(path.join(secretsDir, "platform-secrets.json"), "utf8"));
+  appCreds = { client_id: `dev-${APP}`, client_secret: `csec-${randomUUID()}` };
   const ratioBase = await startFake();
   const [pp, gp, rp] = [await freePort(), await freePort(), await freePort()];
   PLATFORM = `http://127.0.0.1:${pp}`;
@@ -152,7 +149,7 @@ before(async () => {
     ...env,
     DEV_INSTALL_ROUTE: "1",
     PLATFORM_ADDR: `127.0.0.1:${pp}`,
-    PLATFORM_SECRETS: path.join(secretsDir, "platform-secrets.json"),
+    ...platformEnv(rt),
     GATEWAY_INTERNAL_URL: GW,
     STORAGE_DIR: path.join(workDir, "storage"),
     RATIO_API_BASE_URL: ratioBase,
@@ -162,7 +159,7 @@ before(async () => {
     APPS_DIR: "apps",
     DEV_SESSION_TOKENS: "true",
     GATEWAY_ADDR: `127.0.0.1:${gp}`,
-    GATEWAY_SECRETS: path.join(secretsDir, "gateway-secrets.json"),
+    ...gatewayEnv(rt),
     PLATFORM_URL: PLATFORM,
     RUNNER_URL: `http://127.0.0.1:${rp}`,
     DLQ_FILE: path.join(workDir, "dead-letters.jsonl"),
@@ -171,29 +168,34 @@ before(async () => {
   await waitUp(`${PLATFORM}/healthz`);
   await waitUp(`${GW}/healthz`);
   await waitTcp(rp);
+  assert.equal(await putCreds(PLATFORM, rt.RUNTIME_INTERNAL_KEY, APP, appCreds), 200, "store app credentials");
 });
 
 after(async () => {
   for (const c of children) c.kill();
   await new Promise((r) => fake?.close(r));
-  rmSync(secretsDir, { recursive: true, force: true });
+  const keys = [{ PK: { S: `APPCRED#${APP}` }, SK: { S: "CRED" } }, ...[...installed].map((mid) => ({ PK: { S: `APP#${APP}` }, SK: { S: `M#${mid}` } }))];
+  for (const Key of keys) await ddb(DDB, "DeleteItem", { TableName: "pa-platform", Key }).catch(() => {});
   rmSync(workDir, { recursive: true, force: true });
+  try {
+    rmdirSync(path.join(root, ".local"));
+  } catch {}
 });
 
 async function install(mid: string, access_token: string, refresh_token = "", expires_in?: number) {
   const res = await fetch(`${PLATFORM}/internal/dev/install`, {
     method: "POST",
-    headers: { "content-type": "application/json", "x-internal-key": platformSecrets.internal_key },
+    headers: { "content-type": "application/json", "x-internal-key": rt.RUNTIME_INTERNAL_KEY },
     body: JSON.stringify({ app: APP, mid, access_token, refresh_token, ...(expires_in === undefined ? {} : { expires_in }) }),
   });
   const text = await res.text();
   seen.push(text);
+  installed.add(mid);
   assert.equal(res.status, 200, `dev install ${mid}: ${text}`);
 }
 
-function session(mid: string): string {
+function session(mid: string, creds: AppCreds = appCreds): string {
   const now = Math.floor(Date.now() / 1000);
-  const creds = gatewaySecrets.apps[APP];
   const h = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
   const p = Buffer.from(JSON.stringify({ iss: "ratio-app-store", aud: creds.client_id, dest: mid, sub: "user-1", iat: now, nbf: now, exp: now + 60, jti: randomUUID() })).toString("base64url");
   const sig = createHmac("sha256", creds.client_secret).update(`${h}.${p}`).digest("base64url");
@@ -411,12 +413,62 @@ test("9: a merchant without a token row gets a clear forbidden error", async () 
   assert.equal(recs.length, before);
 });
 
+const rotated: string[] = [];
+
+test("11: the credential endpoints refuse a missing or wrong internal key and name unknown apps", async () => {
+  const url = `${PLATFORM}/internal/apps/${APP}/credentials`;
+  const body = JSON.stringify({ client_id: "x", client_secret: "y" });
+  for (const headers of [{} as Record<string, string>, { "x-internal-key": "wrong" }, { "x-internal-key": `${rt.RUNTIME_INTERNAL_KEY}x` }]) {
+    const get = await fetch(url, { headers });
+    assert.equal(get.status, 401);
+    const text = await get.text();
+    seen.push(text);
+    assert.ok(!text.includes(appCreds.client_secret));
+    const put = await fetch(url, { method: "PUT", headers: { ...headers, "content-type": "application/json" }, body });
+    assert.equal(put.status, 401);
+  }
+  assert.deepEqual(await getCreds(PLATFORM, rt.RUNTIME_INTERNAL_KEY, APP), { status: 200, creds: appCreds });
+  assert.equal((await getCreds(PLATFORM, rt.RUNTIME_INTERNAL_KEY, `nope${run}`)).status, 404);
+  assert.equal((await getCreds(PLATFORM, rt.RUNTIME_INTERNAL_KEY, "Bad_Slug")).status, 400);
+  assert.equal(await putCreds(PLATFORM, rt.RUNTIME_INTERNAL_KEY, APP, { client_id: "", client_secret: "y" }), 400);
+});
+
+test("12: app credentials are encrypted at rest", async () => {
+  const raw = await ddb(DDB, "GetItem", { TableName: "pa-platform", Key: { PK: { S: `APPCRED#${APP}` }, SK: { S: "CRED" } }, ConsistentRead: true });
+  assert.ok(raw.Item, "the credential row exists");
+  const text = JSON.stringify(raw.Item);
+  assert.ok(!text.includes(appCreds.client_secret), "the raw item holds the plain client secret");
+  assert.equal(raw.Item.client_id.S, appCreds.client_id);
+  assert.ok(raw.Item.client_secret.S.length > appCreds.client_secret.length);
+});
+
+test("13: the gateway verifies sessions with credentials from the platform, picks up a rotation, and refuses apps without credentials", async () => {
+  await install(MID_A, AT_A);
+  const forged = session(MID_A, { client_id: appCreds.client_id, client_secret: "forged" });
+  const bad = await fetch(`${GW}/${APP}/api/call`, { method: "POST", headers: { authorization: `Bearer ${forged}`, "content-type": "application/json" }, body: "{}" });
+  assert.equal(bad.status, 401);
+  await sleep(5200);
+  const next = { client_id: appCreds.client_id, client_secret: `csec2-${randomUUID()}` };
+  rotated.push(next.client_secret);
+  assert.equal(await putCreds(PLATFORM, rt.RUNTIME_INTERNAL_KEY, APP, next), 200);
+  const res = await fetch(`${GW}/${APP}/api/call`, { method: "POST", headers: { authorization: `Bearer ${session(MID_A, next)}`, "content-type": "application/json" }, body: JSON.stringify({ path: "/api/v1/orders" }) });
+  assert.equal(res.status, 200, await res.text());
+  const old = await fetch(`${GW}/${APP}/api/call`, { method: "POST", headers: { authorization: `Bearer ${session(MID_A)}`, "content-type": "application/json" }, body: "{}" });
+  assert.equal(old.status, 401, "the old secret stops working after the rotation");
+  appCreds.client_secret = next.client_secret;
+  const none = await fetch(`${GW}/promobar/api/getSettings`, { method: "POST", headers: { authorization: `Bearer ${session(MID_A)}` } });
+  assert.equal(none.status, 401);
+  assert.equal(((await none.json()) as any).error, "unknown_app_credentials");
+  const hook = await fetch(`${GW}/promobar/webhook`, { method: "POST", headers: { "content-type": "application/json", "x-gokwik-signature": "t=1,v1=" + "0".repeat(64) }, body: "{}" });
+  assert.equal(hook.status, 401);
+});
+
 test("10: logs and responses never contain access tokens, refresh tokens or the client secret", async () => {
   await sleep(500);
   const text = logs.join("") + seen.join("\n");
   assert.ok(logs.some((l) => l.includes('"ratio"')), "the platform logged proxied calls");
   assert.ok(logs.some((l) => l.includes("token refreshed")), "the platform logged refreshes");
-  const secrets = [...allTokens, platformSecrets.apps[APP].client_secret, platformSecrets.internal_key, platformSecrets.token_key];
+  const secrets = [...allTokens, ...rotated, appCreds.client_secret, rt.RUNTIME_INTERNAL_KEY, rt.RUNTIME_TOKEN_KEY, rt.RUNTIME_TICKET_SIGNING_SEED, rt.RUNTIME_SESSION_KEY];
   for (const s of secrets) assert.ok(!text.includes(s), `a secret leaked (${s.slice(0, 6)}...)`);
   assert.doesNotMatch(text, /Bearer (at|rt)-/);
 });

@@ -41,7 +41,7 @@ const sandbox = pickSandbox();
 
 function macProfile(): string {
   const home = os.homedir();
-  const denyRead = [path.join(runtimeDir, ".local", "secrets"), path.resolve(runtimeDir, "../.env"), path.join(home, ".ssh"), path.join(home, ".aws"), path.join(home, ".config"), path.join(home, ".claude")];
+  const denyRead = [path.join(runtimeDir, ".local", "secrets"), path.join(runtimeDir, ".env"), path.resolve(runtimeDir, "../.env"), path.join(home, ".ssh"), path.join(home, ".aws"), path.join(home, ".config"), path.join(home, ".claude")];
   return [
     "(version 1)",
     "(allow default)",
