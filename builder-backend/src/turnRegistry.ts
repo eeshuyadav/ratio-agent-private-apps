@@ -70,6 +70,9 @@ export function acceptMessage(turn: LiveTurn, raw: unknown): BuilderOutput {
     const card = raw as Record<string, unknown>;
     card.planHash = planHash(card as never);
   }
+  if (raw && typeof raw === 'object' && (raw as { kind?: unknown }).kind === 'publish_card') {
+    (raw as Record<string, unknown>).versionHash = '0'.repeat(64);
+  }
   const out = validateOutput(raw);
   if (out.kind === 'problem' && out.limit !== undefined) throw new Error('limit is set by the backend, not by the agent');
   turn.message = out;
