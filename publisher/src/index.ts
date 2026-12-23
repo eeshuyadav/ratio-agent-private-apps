@@ -8,5 +8,5 @@ export * from './secrets.ts';
 export * from './state.ts';
 export * from './types.ts';
 export * from './zip.ts';
-export * from './runtimeSecretSink.ts';
+export * from './platformSecretSink.ts';
 export * from './listing.ts';

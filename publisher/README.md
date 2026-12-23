@@ -13,8 +13,10 @@ npm run typecheck
 npm run publish:dry -- --slug banner --mid 19g6jle2d5p3 --webhooks orders/create,app/uninstalled
 ```
 
-The dry run prints the planned calls and sends nothing. The CLI has no live mode; live publishes run from the
-builder backend.
+The dry run prints the planned calls and sends nothing. `npm run publish:live` publishes with the service account.
+When `RUNTIME_INTERNAL_KEY` is set, the app credentials go to the Platform API (`PlatformSecretSink`, at
+`RUNTIME_PLATFORM_URL`, default `http://127.0.0.1:4100`); otherwise they stay in memory. The builder backend runs
+its own live publishes.
 
 ## Flow
 
@@ -151,7 +153,8 @@ Code study only (C):
 - The merchant needs `PATCH /merchants/apps/:appId/update`, or a developer promote, before an existing install
   moves to a new version.
 - Session tokens are HS256 JWTs signed with the client secret (`iss=ratio-app-store`, `aud=clientId`,
-  `dest=mid`). That is why the credentials go to the gateway's per-app secrets.
+  `dest=mid`). That is why the credentials go to the runtime: `PlatformSecretSink` stores them
+  through `PUT /internal/apps/{slug}/credentials`, and the gateway reads them from the Platform API.
 
 ## Open questions
 
@@ -178,7 +181,7 @@ Code study only (C):
 shape, so it can be passed as `publisher`.
 
 ```ts
-import { EcosystemClient, EcosystemPublisher, FileStateStore, ServiceAccountAuth, envSecretSource, DEVELOPER_API } from '../publisher/src/index.ts';
+import { EcosystemClient, EcosystemPublisher, FileStateStore, PlatformSecretSink, ServiceAccountAuth, envSecretSource, DEVELOPER_API } from '../publisher/src/index.ts';
 
 const base = DEVELOPER_API.sandbox;
 const auth = new ServiceAccountAuth({ baseUrl: base, source: envSecretSource() });
@@ -187,7 +190,7 @@ const publisher = new EcosystemPublisher({
   deps: {
     client: new EcosystemClient({ baseUrl: base, auth, logger }),
     state: new FileStateStore('/var/lib/builder/publisher'),
-    secrets: vaultSink,
+    secrets: new PlatformSecretSink({ platformUrl, internalKey }),
     gatewayBaseUrl: 'https://gateway.example',
   },
   resolve: async (r) => ({
@@ -203,8 +206,8 @@ The backend must:
    `publish`. Point `adminZipPath` at that file. The publisher re-checks the layout.
 2. Pass `versionHash` as `releaseHash`; `EcosystemPublisher` does this. A retried publish of the same card is
    then a no-op that returns the stored result.
-3. Give a durable `StateStore` (file or DB) and a `SecretSink` that writes `clientId` and `clientSecret` to the
-   gateway's per-app secrets (Vault later). Never log what the sink receives.
+3. Give a durable `StateStore` (file or DB) and a `SecretSink` that stores `clientId` and `clientSecret` for the
+   runtime (`PlatformSecretSink`, which PUTs them to the Platform API). Never log what the sink receives.
 4. Keep one `ServiceAccountAuth` per process, because of the signin rate limit.
 5. Map the result to the contract:
    - first version (`publishedVersion` null): `install_ready {version}`. The `installUrl` is the dashboard app

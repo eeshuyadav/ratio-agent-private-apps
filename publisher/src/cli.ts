@@ -30,7 +30,6 @@ export async function main(argv: readonly string[], out: (s: string) => void = (
       'no-promote': { type: 'boolean', default: false },
       live: { type: 'boolean', default: false },
       'category-ids': { type: 'string' },
-      'runtime-secrets': { type: 'string' },
       'state-dir': { type: 'string' },
     },
     strict: true,
@@ -69,7 +68,7 @@ export async function main(argv: readonly string[], out: (s: string) => void = (
     }
     throw e;
   }
-  if (values.live) return live(input, values.gateway!, values['runtime-secrets'], values['state-dir'], out);
+  if (values.live) return live(input, values.gateway!, values['state-dir'], out);
   out(`DRY RUN: nothing is sent. environment=${env} base=${DEVELOPER_API[env]}`);
   try {
     const problems = checkAdminZip(await readFile(input.adminZipPath));
@@ -84,18 +83,19 @@ export async function main(argv: readonly string[], out: (s: string) => void = (
   return 0;
 }
 
-async function live(input: PublishPrivateInput, gateway: string, runtimeSecrets: string | undefined, stateDir: string | undefined, out: (s: string) => void): Promise<number> {
+async function live(input: PublishPrivateInput, gateway: string, stateDir: string | undefined, out: (s: string) => void): Promise<number> {
   const { ServiceAccountAuth, envSecretSource } = await import('./auth.ts');
   const { EcosystemClient } = await import('./client.ts');
   const { FileStateStore } = await import('./state.ts');
   const { MemorySecretSink } = await import('./secrets.ts');
-  const { RuntimeSecretSink } = await import('./runtimeSecretSink.ts');
+  const { PlatformSecretSink } = await import('./platformSecretSink.ts');
   const { publishPrivate } = await import('./pipeline.ts');
   const base = DEVELOPER_API[input.environment];
   const auth = new ServiceAccountAuth({ baseUrl: base, source: envSecretSource(), useSigninAgency: true });
   const client = new EcosystemClient({ baseUrl: base, auth });
-  const secrets = runtimeSecrets ? new RuntimeSecretSink(runtimeSecrets) : new MemorySecretSink();
-  out(`LIVE publish to ${input.environment} (${base}) as the service account from RATIO_BUILDER_DEV_EMAIL; secrets go to ${runtimeSecrets ?? 'memory only'}`);
+  const platform = process.env.RUNTIME_INTERNAL_KEY ? new PlatformSecretSink() : undefined;
+  const secrets = platform ?? new MemorySecretSink();
+  out(`LIVE publish to ${input.environment} (${base}) as the service account from RATIO_BUILDER_DEV_EMAIL; credentials go to ${platform ? `the Platform API at ${platform.platformUrl}` : 'memory only (RUNTIME_INTERNAL_KEY is not set)'}`);
   try {
     const r = await publishPrivate(input, { client, state: new FileStateStore(stateDir ?? 'data/publisher-state'), secrets, gatewayBaseUrl: gateway, developerId: await auth.developerId?.() });
     out(JSON.stringify(r, null, 2));
