@@ -675,7 +675,8 @@ export class SdkBuilderBackend implements BuilderBackend {
         if (e instanceof TurnFailure) throw e;
         throw new TurnFailure(started ? 'runner_crashed' : 'runner_start_failed', e instanceof Error ? e.message : String(e));
       }
-      usage = outcome.result?.usage ?? outcome.error?.usage ?? null;
+      const reported = outcome.result?.usage ?? outcome.error?.usage ?? null;
+      usage = reported ? { ...reported, costUsd: await repo.turnCost(sid, reported.costUsd) } : null;
       toolCalls = outcome.toolCalls;
       if (outcome.aborted || ctx.signal.aborted) throw new TurnFailure('canceled');
       if (outcome.watchdog) throw new TurnFailure('timeout');

@@ -98,6 +98,7 @@ export interface BuilderRepository extends SessionRepository {
   getAttempt(turnId: string, attempt: number): Promise<AttemptRecord | null>;
   attempts(turnId: string): Promise<AttemptRecord[]>;
   addSpend(taskId: string, d: SpendDelta): Promise<Spend>;
+  turnCost(sessionId: string, sessionTotalUsd: number): Promise<number>;
   grantLimit(taskId: string): Promise<Spend>;
   spend(taskId: string): Promise<Spend>;
   putFrozen(f: FrozenBuild): Promise<void>;
@@ -130,6 +131,7 @@ CREATE TABLE IF NOT EXISTS attempts (
   started_at INTEGER NOT NULL, finished_at INTEGER, PRIMARY KEY (turn_id, attempt)
 );
 CREATE TABLE IF NOT EXISTS spend (task_id TEXT PRIMARY KEY, usd REAL NOT NULL, tokens INTEGER NOT NULL, tool_calls INTEGER NOT NULL DEFAULT 0, active_ms INTEGER NOT NULL DEFAULT 0, grants INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS session_cost (session_id TEXT PRIMARY KEY, total_usd REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS frozen (app_id TEXT NOT NULL, version TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (app_id, version));
 CREATE TABLE IF NOT EXISTS plans (app_id TEXT NOT NULL, plan_hash TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (app_id, plan_hash));
 CREATE TABLE IF NOT EXISTS traces (turn_id TEXT NOT NULL, attempt INTEGER NOT NULL, app_id TEXT NOT NULL, at INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (turn_id, attempt));
@@ -239,6 +241,13 @@ export class SqliteBuilderRepository implements BuilderRepository {
       .prepare('INSERT INTO spend (task_id, usd, tokens, tool_calls, active_ms) VALUES (?, ?, ?, ?, ?) ON CONFLICT(task_id) DO UPDATE SET usd = usd + excluded.usd, tokens = tokens + excluded.tokens, tool_calls = tool_calls + excluded.tool_calls, active_ms = active_ms + excluded.active_ms')
       .run(taskId, d.usd, d.tokens, d.toolCalls, d.activeMs);
     return this.spend(taskId);
+  }
+
+  async turnCost(sessionId: string, sessionTotalUsd: number): Promise<number> {
+    const r = this.db.prepare('SELECT total_usd FROM session_cost WHERE session_id = ?').get(sessionId) as { total_usd: number } | undefined;
+    const prev = r?.total_usd ?? 0;
+    this.db.prepare('INSERT INTO session_cost (session_id, total_usd) VALUES (?, ?) ON CONFLICT(session_id) DO UPDATE SET total_usd = excluded.total_usd').run(sessionId, sessionTotalUsd);
+    return sessionTotalUsd >= prev ? sessionTotalUsd - prev : sessionTotalUsd;
   }
 
   async grantLimit(taskId: string): Promise<Spend> {

@@ -197,7 +197,7 @@ test('the live session keeps one query open, rotates the turn tokens through its
       assert.match(JSON.stringify(out[0]), /data: one\\n\\ndata: two/);
     }
     assert.equal(starts, 1);
-    assert.deepEqual(costs, [0.1, 0.1, 0.1]);
+    assert.deepEqual(costs, [0.1, 0.2, 0.3]);
     assert.deepEqual(seen.map((s) => [s.path, s.auth]), [
       ['/llm/v1/messages', 'Bearer llm-1'], ['/builder/mcp', 'Bearer mcp-1'],
       ['/llm/v1/messages', 'Bearer llm-2'], ['/builder/mcp', 'Bearer mcp-2'],

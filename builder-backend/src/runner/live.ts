@@ -305,7 +305,7 @@ export class LiveSession {
           this.spent += delta;
           this.turns++;
           ended = true;
-          yield { ...m, total_cost_usd: delta } as unknown as SDKMessage;
+          yield raw;
           break;
         }
         yield raw;
