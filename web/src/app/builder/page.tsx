@@ -137,6 +137,7 @@ export default function BuilderPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [text, setText] = useState("");
+  const pendingNote = useRef<string | null>(null);
   const [nonce, setNonce] = useState(0);
   const [trace, setTrace] = useState<TraceTurn[] | null>(null);
   const [steps, setSteps] = useState<Step[]>([]);
@@ -346,6 +347,8 @@ export default function BuilderPage() {
     return -1;
   }, [entries, state]);
 
+  const openEntry = useMemo(() => entries.find((e) => e.seq === openSeq) ?? null, [entries, openSeq]);
+
   const thread = useMemo(() => {
     const items: { key: string; sort: number; sub: number; entry?: Entry; turn?: Turn }[] = [];
     for (const e of entries) items.push({ key: `e${e.seq}`, sort: e.seq, sub: 0, entry: e });
@@ -399,6 +402,33 @@ export default function BuilderPage() {
     retry: (t) => void start(t, appId),
   };
 
+  const answerQuestion = act.answer;
+  useEffect(() => {
+    const note = pendingNote.current;
+    if (!note || busy || waitingFor !== "answer" || openEntry?.output.kind !== "question") return;
+    pendingNote.current = null;
+    answerQuestion(openEntry.output, [], note, "");
+  }, [busy, waitingFor, openEntry, answerQuestion]);
+
+  const say = (t: string) => {
+    const o = openEntry?.output;
+    if (terminal && appId) return void start(t, appId);
+    if (waitingFor === "answer" && o?.kind === "question") {
+      setText("");
+      return act.answer(o, [], t, "");
+    }
+    if (waitingFor === "approval" && (o?.kind === "plan_card" || o?.kind === "publish_card")) {
+      setText("");
+      pendingNote.current = t;
+      optimistic(t);
+      return act.decide(o.cardId, o.kind === "plan_card" ? o.planHash : o.versionHash, "reject");
+    }
+    if (waitingFor === "continue") {
+      setText("");
+      return act.resume(t);
+    }
+  };
+
   const cancel = () =>
     run(async () => {
       await api(`/tasks/${current}`, { method: "DELETE" });
@@ -418,6 +448,23 @@ export default function BuilderPage() {
   const composing = !current || newForApp !== null;
   const latestTrace = trace && trace.length > 0 ? trace[trace.length - 1] : null;
   const label = state ? taskLabel({ state, paused, waitingFor }) : null;
+  const canSay = (terminal && !!appId) || waitingFor === "answer" || waitingFor === "approval" || waitingFor === "continue";
+  const sayHint = terminal
+    ? "Ask for a change, for example: make the note bold"
+    : waitingFor === "answer"
+      ? "Pick an answer above, or type your own"
+      : waitingFor === "approval"
+        ? "Tap Approve, or type what to change"
+        : waitingFor === "continue"
+          ? "Type continue, or tell it what to focus on"
+          : "You can type once this step finishes";
+  const sayNote = terminal
+    ? "Your message starts a change on this app. Nothing goes live until you approve it."
+    : waitingFor === "approval"
+      ? "Sending a message here asks for changes to this card instead of approving it."
+      : working
+        ? "Working on it. We will let you know when we need you."
+        : "";
 
   return (
     <div className="flex h-screen min-h-0 flex-col">
@@ -592,16 +639,26 @@ export default function BuilderPage() {
               </div>
             </div>
           ) : (
-            <div className="border-t px-6 py-2 text-center text-xs text-muted-foreground">
-              {waitingFor === "approval"
-                ? "Approve or ask for changes with the buttons on the card."
-                : waitingFor === "answer"
-                  ? "Pick an answer above."
-                  : waitingFor === "continue"
-                    ? "The builder paused at its budget. Continue to give it more time."
-                    : terminal
-                      ? "This conversation has ended. Request a change to keep working on this app."
-                      : "We will let you know when we need you."}
+            <div className="border-t px-6 py-3">
+              <div className="mx-auto max-w-3xl space-y-1">
+                <div className="flex gap-2">
+                  <Textarea
+                    rows={2}
+                    value={text}
+                    maxLength={4000}
+                    disabled={!canSay}
+                    placeholder={sayHint}
+                    onChange={(e) => setText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && text.trim() && canSay) say(text.trim());
+                    }}
+                  />
+                  <Button disabled={busy || !canSay || !text.trim()} onClick={() => say(text.trim())}>
+                    Send
+                  </Button>
+                </div>
+                <div className="text-xs text-muted-foreground">{sayNote}</div>
+              </div>
             </div>
           )}
         </main>

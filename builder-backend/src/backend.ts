@@ -647,6 +647,7 @@ export class SdkBuilderBackend implements BuilderBackend {
         kit: { root: L.kitRoot, version: this.o.kit.id },
         files,
       };
+      trace.mark('model', spec.model);
       const live: LiveTurn = {
         appId,
         taskId,
