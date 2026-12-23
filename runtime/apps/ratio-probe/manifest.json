@@ -1,0 +1,22 @@
+{
+  "slug": "ratio-probe",
+  "name": "Ratio Probe",
+  "data": {
+    "entities": {
+      "Note": { "pk": "NOTE", "sk": "{id}" }
+    }
+  },
+  "routes": {
+    "call": { "auth": "admin" },
+    "many": { "auth": "admin" },
+    "guard": { "auth": "admin" },
+    "publicCall": { "auth": "public" }
+  },
+  "fetch": [],
+  "limits": {
+    "concurrency": 10,
+    "rps": 100,
+    "timeoutMs": 10000,
+    "memoryMb": 128
+  }
+}

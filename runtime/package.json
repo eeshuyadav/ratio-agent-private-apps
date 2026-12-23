@@ -19,7 +19,8 @@
     "stack:up": "./scripts/stack-up.sh",
     "stack:up:test": "DEV_INSTALL_ROUTE=1 ./scripts/stack-up.sh",
     "stack:down": "./scripts/stack-down.sh",
-    "walls:stack": "GATEWAY_URL=http://127.0.0.1:8080 PLATFORM_URL=http://127.0.0.1:4101 WALLS_LOCAL_DIR=.local/stack WALLS_DLQ_FILE=.local/stack/dlq/dead-letters.jsonl node --test --test-concurrency=1 test/walls.test.ts"
+    "walls:stack": "GATEWAY_URL=http://127.0.0.1:8080 PLATFORM_URL=http://127.0.0.1:4101 WALLS_LOCAL_DIR=.local/stack WALLS_DLQ_FILE=.local/stack/dlq/dead-letters.jsonl node --test --test-concurrency=1 test/walls.test.ts",
+    "ratio-proxy": "node --test --test-concurrency=1 test/ratio-proxy.test.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
