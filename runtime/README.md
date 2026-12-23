@@ -19,14 +19,19 @@ plus a manifest. It runs on its own, holds no secrets, and reaches the platform 
 
 ```bash
 npm install
-./scripts/dev-up.sh          # DynamoDB Local in Docker (:8010), secrets, tables, gateway :4000, platform :4100, runner :4200
+./scripts/dev-up.sh          # DynamoDB Local in Docker (:8010), RUNTIME_* in the root .env, tables, gateway :4000, platform :4100, runner :4200
 npm run walls                # proves the walls and flows against the running stack
 npm test && cargo test       # unit tests
+npm run ratio-proxy          # own stack on free ports: ctx.ratio proxy, app credentials, internal key checks
+npm run migrate-secrets:test # own stack: migrate-secrets keeps stored merchant tokens readable
 npm run synth                # bundles apps and synthesizes the CDK template into cdk.out
 ./scripts/dev-down.sh --db   # stop everything
 ```
 
-`./target/debug/gateway dev-session <mid>` prints a dashboard session token for local calls:
+`ratio-proxy` and `migrate-secrets:test` use `DYNAMODB_ENDPOINT` (default `http://127.0.0.1:8010`), generate their
+own throwaway `RUNTIME_*` values, and delete the rows and `.local` folders they create.
+
+`RUNTIME_SESSION_KEY=... ./target/debug/gateway dev-session <mid>` prints a dashboard session token for local calls:
 
 ```bash
 curl -X POST localhost:4000/promobar/api/saveSettings -H "authorization: Bearer $TOKEN" \
@@ -34,19 +39,68 @@ curl -X POST localhost:4000/promobar/api/saveSettings -H "authorization: Bearer 
 curl "localhost:4000/promobar/public/config?mid=<mid>"
 ```
 
+## Secrets and environment
+
+Every fixed secret comes from environment variables. The scripts read them from the repo root `.env`
+(`RUNTIME_ENV_FILE` picks another file), so the same `.env` can be pasted into Vault unchanged and injected as
+environment variables in a deployed environment. There are no secret files.
+
+| Variable | Gateway | Platform API | Runner | What it is |
+|---|---|---|---|---|
+| `RUNTIME_TICKET_SIGNING_SEED` | yes | no | no | Ed25519 seed, base64 32 bytes; the gateway signs tickets with it |
+| `RUNTIME_TICKET_PUBLIC_KEY` | no | yes | no | The matching Ed25519 public key, base64; the Platform API only verifies tickets |
+| `RUNTIME_SESSION_KEY` | only with `DEV_SESSION_TOKENS=true` and for `gateway dev-session` | no | no | HMAC key of the local dev session token |
+| `RUNTIME_INTERNAL_KEY` | yes | yes | no | Shared `x-internal-key` for gateway and Platform API internal routes; also used by the builder and publisher to store app credentials |
+| `RUNTIME_TOKEN_KEY` | no | yes | no | AES-256-GCM key, base64 32 bytes; seals merchant OAuth tokens and app client secrets in `pa-platform` |
+
+- Each service reads only its own variables and refuses to start when one is missing, with a message that names
+  the variable and never its value. `dev-up.sh` passes each process only its own keys (the runner gets none) and
+  `deploy/compose.yml` does the same per container.
+- `platform-api dev-secrets [env-file]` (default: the repo root `.env`) appends fresh values for any missing
+  `RUNTIME_*` line, never overwrites one, prints only the names it added and sets the file to mode 600. `dev-up.sh`
+  and `stack-up.sh` run it first.
+- Never change `RUNTIME_TOKEN_KEY` on a running environment: stored merchant tokens and app credentials only decrypt
+  with the key that sealed them.
+
+### App credentials
+
+Each app's `client_id` and `client_secret` live in `pa-platform` at `PK=APPCRED#<slug>`, `SK=CRED`. The secret is
+sealed with `RUNTIME_TOKEN_KEY` and AAD `appcred|<slug>`, so a row copied to another slug does not decrypt.
+
+| Route | Auth | Behaviour |
+|---|---|---|
+| `PUT /internal/apps/{slug}/credentials` | internal key | Body `{"client_id", "client_secret"}`, stores or replaces them. The slug does not have to be in the registry yet, so a publish can store credentials before the app is staged |
+| `GET /internal/apps/{slug}/credentials` | internal key | `{"client_id", "client_secret"}`, 404 when none are stored, 401 without the right key |
+
+The Platform API reads them for the OAuth code exchange and the token refresh. The gateway fetches them from the
+Platform API to verify app store session tokens and webhook signatures, caches them for `APP_CREDS_CACHE_SECS`
+(default 60 s), and when a token or signature fails with an entry older than 5 s it fetches once more, so a rotated
+secret works without a restart. An app with no stored credentials gets 401 `unknown_app_credentials`; if the
+Platform API cannot answer, 503. The publisher's `PlatformSecretSink` and the builder's `PlatformCredentials` call
+the PUT route with `RUNTIME_PLATFORM_URL` (default `http://127.0.0.1:4100`) and `RUNTIME_INTERNAL_KEY`.
+
+### Moving from the old secret files
+
+`platform-api migrate-secrets <old-secrets-dir> <env-file>` reads `gateway-secrets.json` and
+`platform-secrets.json`, checks that the seed matches the public key and the two internal keys agree, writes every
+app's credentials into `pa-platform` (sealed, read back to check), then appends the five `RUNTIME_*` lines to the
+env file (mode 600, values never printed). It keeps the old `token_key`, so stored merchant tokens stay readable. If
+the env file already holds a different value for one of the keys, it stops before writing anything. Run it with
+`DYNAMODB_ENDPOINT` pointing at the stack's DynamoDB, then delete the old folder.
+
 ## Linux stack (Docker)
 
 The same layout planned for a single instance: DynamoDB Local, Platform API, gateway, runner and nginx.
 
 ```bash
-./scripts/stack-up.sh        # builds ratio-runtime:local, writes secrets to .local/stack/secrets, provisions, starts
+./scripts/stack-up.sh        # builds ratio-runtime:local, adds missing RUNTIME_* to the root .env, provisions, starts
 GATEWAY_URL=http://127.0.0.1:8080 PLATFORM_URL=http://127.0.0.1:4101 \
   WALLS_LOCAL_DIR=.local/stack WALLS_DLQ_FILE=.local/stack/dlq/dead-letters.jsonl npm run walls
 ./scripts/stack-down.sh      # add -v to drop the database volume
 ```
 
 - nginx is the only public entry: it proxies to the gateway and serves `/cdn/<app>/<mid>/config.json` from the storage folder with `max-age=60`.
-- Networks: `data` (DynamoDB Local, provision, Platform API) and `apps` (Platform API, gateway, runner) are internal. The runner has no route to the database and no secrets mounted; gateway and Platform API each mount only their own secrets file.
+- Networks: `data` (DynamoDB Local, provision, Platform API) and `apps` (Platform API, gateway, runner) are internal. The runner has no route to the database and no secrets; compose reads the root `.env` with `--env-file` and hands the gateway and the Platform API only their own `RUNTIME_*` variables.
 - All runtime containers are read-only and run as the `node` user.
 - The runner container needs `seccomp=unconfined`, `apparmor=unconfined` and `systempaths=unconfined` so bubblewrap can create namespaces and mount `/proc`. On a real instance, running the runner directly under systemd with bubblewrap avoids loosening the container.
 
@@ -99,7 +153,7 @@ shape upgrades.
 | Storage per app | 1,000,000 items, 1 GiB | `DB_QUOTA_ITEMS`, `DB_QUOTA_BYTES`, `DB_QUOTA_OVERRIDES=app=items:bytes,...`, 507 `quota_exceeded` |
 | Table caps | on demand, 50 read and 25 write units, table and GSI1 | provisioning and CDK |
 
-Usage counters and OAuth tokens (sealed with the token key, as before) live in `pa-platform`. Tables have
+Usage counters, OAuth tokens and app credentials (secrets sealed with `RUNTIME_TOKEN_KEY`) live in `pa-platform`. Tables have
 point-in-time recovery (not available in DynamoDB Local), deletion protection and TTL on `ttl`.
 `DYNAMODB_ENDPOINT` points the Platform API at DynamoDB Local.
 
@@ -113,7 +167,7 @@ point-in-time recovery (not available in DynamoDB Local), deletion protection an
 | `GET /{app}/oauth/callback?code=` | Ratio redirect | Platform API exchanges the code, then `onInstall` |
 | `POST /internal/jobs`, `POST /internal/cron` | Internal key | Jobs from `ctx.queue`, cron for every installed merchant |
 
-Platform API internal routes (internal key): `POST /internal/oauth/exchange`, `GET /internal/installs/{app}` (all
+Platform API internal routes (internal key): `PUT` and `GET /internal/apps/{slug}/credentials` (see App credentials), `POST /internal/oauth/exchange`, `GET /internal/installs/{app}` (all
 installed merchants, for cron), `GET /internal/installs/{app}/{mid}` (one merchant, `{"installed": bool}`), and
 `POST /internal/dev/install` with `{app, mid}`, which records a placeholder install. The dev route exists only when
 the Platform API starts with `DEV_INSTALL_ROUTE=1` (set by `dev-up.sh`); never set it in a deployed environment.
