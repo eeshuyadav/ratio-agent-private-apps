@@ -129,7 +129,8 @@ export async function handleLlm(req: IncomingMessage, res: ServerResponse, path:
   }
   const headers: Record<string, string> = {};
   for (const [k, v] of Object.entries(req.headers)) if (!HOP.has(k) && typeof v === 'string') headers[k] = v;
-  if (cfg.claudeOauthToken) {
+  const useOauth = !cfg.anthropicKey && Boolean(cfg.claudeOauthToken);
+  if (useOauth) {
     headers.authorization = `Bearer ${cfg.claudeOauthToken}`;
     const beta = new Set((headers['anthropic-beta'] ?? '').split(',').map((s) => s.trim()).filter(Boolean));
     beta.add('oauth-2025-04-20');
@@ -139,7 +140,7 @@ export async function handleLlm(req: IncomingMessage, res: ServerResponse, path:
   }
   const chunks: Buffer[] = [];
   for await (const c of req) chunks.push(c as Buffer);
-  const base = cfg.claudeOauthToken ? 'https://api.anthropic.com' : cfg.anthropicBase;
+  const base = useOauth ? 'https://api.anthropic.com' : cfg.anthropicBase;
   const upstream = await fetch(`${base}${path}`, {
     method: req.method,
     headers,
