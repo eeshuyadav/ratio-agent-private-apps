@@ -193,6 +193,10 @@ export class EcosystemClient {
     await this.#call({ method: 'DELETE', path: `/applications/${seg(appId)}/private-merchants/${seg(merchantId)}` });
   }
 
+  async deleteApplication(appId: string): Promise<void> {
+    await this.#call({ method: 'DELETE', path: `/applications/${seg(appId)}` });
+  }
+
   updateApplication(appId: string, req: UpdateApplicationRequest): Promise<Application> {
     return this.#data({ method: 'PATCH', path: `/applications/${seg(appId)}`, json: req });
   }

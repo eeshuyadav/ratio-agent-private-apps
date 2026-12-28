@@ -75,3 +75,10 @@ test('zip helpers list entries and enforce the root layout', () => {
   assert.match(checkAdminZip(makeStoredZip({ 'index.html': 'x', '../evil': 'y' })).join(), /unsafe path/);
   assert.match(checkAdminZip(new Uint8Array([1, 2, 3])).join(), /not a zip/);
 });
+
+test('deleteApplication removes the app from the developer list', async () => {
+  const app = await c.createApplication({ name: 'gone-app', description: 'A private test app', categoryIds: ['other'], appType: 'private', merchantIds: [MID], appKind: 'embedded' });
+  await c.deleteApplication(app.id);
+  assert.deepEqual((await c.getApplicationsByDeveloper(DEV_ID, { search: 'gone' })).applications, []);
+  await assert.rejects(c.deleteApplication(app.id), (e: { status?: number }) => e.status === 404);
+});

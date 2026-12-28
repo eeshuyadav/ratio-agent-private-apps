@@ -190,6 +190,11 @@ export class MockEcosystem {
     if (method === 'GET' && p === '/categories') {
       return this.#send(res, req, 200, { success: true, data: [{ id: '44444444-4444-4444-8444-444444444444', name: 'Marketing' }, { id: '55555555-5555-4555-8555-555555555555', name: 'Other' }] });
     }
+    if (method === 'DELETE' && (m = /^\/applications\/([^/]+)$/.exec(p))) {
+      if (!owned(m[1])) return fail(404, 'Application not found');
+      this.apps.delete(m[1]);
+      return ok(null, 200, 'Application deleted successfully');
+    }
     if (method === 'PATCH' && (m = /^\/applications\/([^/]+)$/.exec(p))) {
       const a = owned(m[1]);
       if (!a) return fail(404, 'Application not found');
